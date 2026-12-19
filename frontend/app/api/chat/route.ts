@@ -2,172 +2,185 @@ import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
-const CHAT_API_URL =
-  process.env.OBARITO_CHAT_API_URL ??
-  process.env.NEXT_PUBLIC_OBARITO_CHAT_API_URL;
-const GUEST_SESSION_URL = process.env.OBARITO_GUEST_SESSION_URL;
-const SESSION_COOKIE = "obarito-session";
+const EXPERIENCE_URL =
+  process.env.OBARITO_EXPERIENCE_URL ?? process.env.OBARITO_EXPERIENCE_ORIGIN;
+const SESSION_COOKIE = "obarito_session";
+const JSON_TYPE = "application/json";
 
 type ChatMessage = {
   role: "system" | "user" | "assistant";
   content: string;
 };
 
-const jsonError = (status: number, message: string) =>
-  NextResponse.json({ error: message }, { status });
+const jsonError = (status: number, code: string, detail?: string) =>
+  NextResponse.json(
+    { error: { code, type: "about:blank", ...(detail ? { detail } : {}) } },
+    { status },
+  );
 
-const extractText = (value: unknown): string => {
-  if (typeof value === "string") return value;
-  if (!value || typeof value !== "object") return "";
-  const record = value as Record<string, unknown>;
-  for (const key of ["text", "content", "output", "response", "delta"]) {
-    if (typeof record[key] === "string") return record[key];
+const cookieValue = (request: NextRequest) =>
+  request.cookies.get(SESSION_COOKIE)?.value;
+
+const setCookieValues = (response: Response) => {
+  if (typeof response.headers.getSetCookie === "function") {
+    return response.headers.getSetCookie();
   }
-  if (record.choices && Array.isArray(record.choices)) {
-    const choice = record.choices[0] as Record<string, unknown> | undefined;
-    const message = choice?.message as Record<string, unknown> | undefined;
-    const delta = choice?.delta as Record<string, unknown> | undefined;
-    return (
-      extractText(delta?.content) ||
-      extractText(message?.content) ||
-      extractText(choice?.text)
-    );
-  }
-  if (Array.isArray(record.content)) {
-    return record.content
-      .map((part) =>
-        typeof part === "string"
-          ? part
-          : extractText(part as Record<string, unknown>),
-      )
-      .join("");
-  }
-  return "";
+  const value = response.headers.get("set-cookie");
+  return value ? [value] : [];
 };
 
-const normalizeStream = (body: ReadableStream<Uint8Array>) => {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let sawSse = false;
-  let plainText = "";
-
-  return new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const encoder = new TextEncoder();
-      const reader = body.getReader();
-
-      const flushText = (text: string) => {
-        if (text) controller.enqueue(encoder.encode(text));
-      };
-
-      const processLine = (line: string) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        if (trimmed.startsWith("data:")) {
-          sawSse = true;
-          const data = trimmed.slice(5).trim();
-          if (!data || data === "[DONE]") return;
-          try {
-            flushText(extractText(JSON.parse(data)));
-          } catch {
-            flushText(data);
-          }
-          return;
-        }
-        if (!trimmed.startsWith(":") && !trimmed.startsWith("event:")) {
-          plainText += `${line}\n`;
-        }
-      };
-
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? "";
-          for (const line of lines) processLine(line);
-        }
-        buffer += decoder.decode();
-        if (buffer) processLine(buffer);
-
-        if (!sawSse && buffer) {
-          try {
-            const jsonText = extractText(JSON.parse(plainText));
-            flushText(jsonText || plainText);
-          } catch {
-            flushText(plainText);
-          }
-        }
-        controller.close();
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-  });
-};
-
-const authHeaders = () => {
-  const headers = new Headers({
-    accept: "application/json, text/event-stream",
-  });
-  const apiKey =
-    process.env.OBARITO_API_KEY ??
-    process.env.OBARITO_BEARER_TOKEN ??
-    process.env.OBARITO_API_TOKEN;
-  if (apiKey) {
-    headers.set(
-      process.env.OBARITO_AUTH_HEADER ?? "Authorization",
-      process.env.OBARITO_AUTH_HEADER?.toLowerCase() === "x-api-key"
-        ? apiKey
-        : `Bearer ${apiKey}`,
-    );
+const copySessionCookie = (destination: NextResponse, upstream: Response) => {
+  for (const value of setCookieValues(upstream)) {
+    const pair = value.split(";")[0]?.trim();
+    if (!pair?.startsWith(`${SESSION_COOKIE}=`) || !pair.includes("="))
+      continue;
+    const token = pair.slice(pair.indexOf("=") + 1);
+    if (!/^[A-Za-z0-9._~-]{16,4096}$/.test(token)) continue;
+    destination.cookies.set(SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+    });
   }
-  return headers;
 };
 
-const getSessionId = async (
-  request: NextRequest,
-  conversationId: string | undefined,
-) => {
-  const existing = request.cookies.get(SESSION_COOKIE)?.value;
-  if (existing) return existing;
-  if (!GUEST_SESSION_URL) return conversationId;
-  if (!CHAT_API_URL) return conversationId;
+const sessionTokenFromSetCookie = (upstream: Response) => {
+  for (const value of setCookieValues(upstream)) {
+    const pair = value.split(";")[0]?.trim();
+    if (!pair?.startsWith(`${SESSION_COOKIE}=`)) continue;
+    const token = pair.slice(pair.indexOf("=") + 1);
+    if (/^[A-Za-z0-9._~-]{16,4096}$/.test(token)) return token;
+  }
+  return undefined;
+};
 
-  const response = await fetch(GUEST_SESSION_URL, {
+const experienceUrl = (path: string) => {
+  if (!EXPERIENCE_URL) return;
+  try {
+    return new URL(path, EXPERIENCE_URL).toString();
+  } catch {
+    return;
+  }
+};
+
+const refresh = async (request: NextRequest, existingSession?: string) => {
+  const url = experienceUrl("/api/auth/refresh");
+  if (!url) return { ok: false, code: "OBARITO_EXPERIENCE_NOT_CONFIGURED" };
+
+  const upstream = await fetch(url, {
     method: "POST",
-    headers: authHeaders(),
-    body: JSON.stringify({ guest: true, conversationId }),
+    headers: {
+      accept: JSON_TYPE,
+      "content-type": JSON_TYPE,
+      ...(existingSession
+        ? { cookie: `${SESSION_COOKIE}=${existingSession}` }
+        : {}),
+    },
+    body: "{}",
+    redirect: "error",
     signal: request.signal,
   });
-  if (!response.ok) {
-    throw new Error(`OBARITO guest session error: ${response.status}`);
+  if (!upstream.ok) {
+    let code = "PLATFORM_SESSION_REQUIRED";
+    try {
+      const body = (await upstream.json()) as { code?: string };
+      if (typeof body.code === "string") code = body.code;
+    } catch {}
+    return { ok: false, code, status: upstream.status, upstream };
   }
-
-  const data = await response.json();
-  const record = data as Record<string, unknown>;
-  const id =
-    record.sessionId ??
-    record.session_id ??
-    record.conversationId ??
-    record.conversation_id ??
-    record.id;
-  return typeof id === "string" ? id : conversationId;
+  const body = (await upstream.json()) as {
+    token?: string;
+    user?: Record<string, unknown>;
+  };
+  return {
+    ok: true,
+    session: sessionTokenFromSetCookie(upstream) ?? existingSession,
+    user: body.user,
+    upstream,
+  };
 };
 
-export async function GET() {
-  return NextResponse.json({
-    configured: Boolean(CHAT_API_URL),
-    streaming: Boolean(CHAT_API_URL),
+const availableModels = async (request: NextRequest, session: string) => {
+  const url = experienceUrl("/api/models");
+  if (!url) return;
+  const upstream = await fetch(url, {
+    headers: {
+      accept: JSON_TYPE,
+      cookie: `${SESSION_COOKIE}=${session}`,
+    },
+    redirect: "error",
+    signal: request.signal,
   });
+  if (!upstream.ok) return;
+  const body = (await upstream.json()) as Record<string, unknown>;
+  const models = body.OBARITO;
+  if (Array.isArray(models)) {
+    return models.find((model): model is string => typeof model === "string");
+  }
+};
+
+export async function GET(request: NextRequest) {
+  if (!EXPERIENCE_URL) {
+    return NextResponse.json(
+      {
+        configured: false,
+        streaming: false,
+        reason: "OBARITO_EXPERIENCE_NOT_CONFIGURED",
+      },
+      { status: 503 },
+    );
+  }
+
+  let existingSession = cookieValue(request);
+  let sessionRefresh: Awaited<ReturnType<typeof refresh>>;
+  try {
+    sessionRefresh = await refresh(request, existingSession);
+  } catch {
+    return NextResponse.json(
+      {
+        configured: true,
+        streaming: true,
+        ready: false,
+        code: "PLATFORM_UNAVAILABLE",
+      },
+      { status: 503 },
+    );
+  }
+  if (!sessionRefresh.ok || !sessionRefresh.session) {
+    return NextResponse.json(
+      {
+        configured: true,
+        streaming: true,
+        ready: false,
+        code: sessionRefresh.code,
+      },
+      { status: sessionRefresh.status ?? 401 },
+    );
+  }
+
+  existingSession = sessionRefresh.session;
+  let model: string | undefined;
+  try {
+    model = await availableModels(request, existingSession);
+  } catch {}
+  const response = NextResponse.json({
+    configured: true,
+    streaming: true,
+    ready: Boolean(model),
+    model: model ?? null,
+  });
+  copySessionCookie(response, sessionRefresh.upstream);
+  return response;
 }
 
 export async function POST(request: NextRequest) {
-  if (!CHAT_API_URL) {
+  if (!EXPERIENCE_URL) {
     return jsonError(
       503,
-      "OBARITO Intelligence is not configured. Set OBARITO_CHAT_API_URL on the deployment.",
+      "OBARITO_EXPERIENCE_NOT_CONFIGURED",
+      "Set OBARITO_EXPERIENCE_URL on the deployment.",
     );
   }
 
@@ -175,86 +188,144 @@ export async function POST(request: NextRequest) {
   try {
     payload = await request.json();
   } catch {
-    return jsonError(400, "Invalid JSON request.");
+    return jsonError(400, "INVALID_REQUEST");
   }
-
   if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
-    return jsonError(400, "At least one message is required.");
+    return jsonError(400, "INVALID_REQUEST");
   }
 
-  let sessionId: string | undefined;
+  let session = cookieValue(request);
+  let refreshResponse: Response | undefined;
+  if (!session) {
+    let refreshed;
+    try {
+      refreshed = await refresh(request);
+    } catch {
+      return jsonError(503, "PLATFORM_UNAVAILABLE");
+    }
+    if (!refreshed.ok || !refreshed.session) {
+      return jsonError(
+        typeof refreshed.status === "number" ? refreshed.status : 401,
+        typeof refreshed.code === "string"
+          ? refreshed.code
+          : "PLATFORM_SESSION_REQUIRED",
+      );
+    }
+    session = refreshed.session;
+    refreshResponse = refreshed.upstream;
+  }
+  if (!session) {
+    return jsonError(401, "PLATFORM_SESSION_REQUIRED");
+  }
+  let activeSession: string = session;
+
+  let model: string | undefined;
   try {
-    sessionId = await getSessionId(request, payload.conversationId);
-  } catch (error) {
-    return jsonError(
-      502,
-      error instanceof Error ? error.message : "Guest session creation failed.",
-    );
+    model = await availableModels(request, activeSession);
+  } catch {}
+  model ??= process.env.OBARITO_MODEL_ID?.trim();
+  if (!model) {
+    return jsonError(503, "INFERENCE_MODEL_UNAVAILABLE");
   }
 
-  const headers = authHeaders();
-  headers.set("content-type", "application/json");
-  const sessionHeader = process.env.OBARITO_SESSION_HEADER ?? "X-Session-ID";
-  if (sessionId) headers.set(sessionHeader, sessionId);
-  if (payload.conversationId) {
-    headers.set("X-Conversation-ID", payload.conversationId);
+  const chatUrl = experienceUrl("/api/obarito/v1/chat/completions");
+  if (!chatUrl) {
+    return jsonError(503, "OBARITO_EXPERIENCE_NOT_CONFIGURED");
   }
+
+  const chat = async () =>
+    fetch(chatUrl, {
+      method: "POST",
+      headers: {
+        accept: "text/event-stream",
+        "content-type": JSON_TYPE,
+        cookie: `${SESSION_COOKIE}=${activeSession}`,
+        origin: new URL(EXPERIENCE_URL).origin,
+      },
+      body: JSON.stringify({
+        model,
+        messages: payload.messages,
+        max_tokens: 4096,
+        stream: true,
+      }),
+      redirect: "error",
+      signal: request.signal,
+    });
 
   let upstream: Response;
   try {
-    upstream = await fetch(CHAT_API_URL, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        messages: payload.messages,
-        conversationId: payload.conversationId,
-        sessionId,
-        guest: true,
-        stream: true,
-      }),
-      signal: request.signal,
-    });
+    upstream = await chat();
   } catch (error) {
     if (request.signal.aborted) {
       return new NextResponse(null, { status: 499 });
     }
-    return jsonError(
-      502,
-      error instanceof Error
-        ? `OBARITO Intelligence connection failed: ${error.message}`
-        : "OBARITO Intelligence connection failed.",
-    );
+    return jsonError(503, "INFERENCE_UNAVAILABLE", String(error));
+  }
+
+  if (upstream.status === 401 || upstream.status === 403) {
+    let refreshed;
+    try {
+      refreshed = await refresh(request, activeSession);
+    } catch {
+      return jsonError(503, "PLATFORM_UNAVAILABLE");
+    }
+    if (!refreshed.ok || !refreshed.session) {
+      return jsonError(
+        typeof refreshed.status === "number" ? refreshed.status : 401,
+        typeof refreshed.code === "string"
+          ? refreshed.code
+          : "PLATFORM_SESSION_REQUIRED",
+      );
+    }
+    activeSession = refreshed.session;
+    refreshResponse = refreshed.upstream;
+    try {
+      upstream = await chat();
+    } catch {
+      return jsonError(503, "INFERENCE_UNAVAILABLE");
+    }
   }
 
   if (!upstream.ok) {
     const detail = await upstream.text();
-    return jsonError(
-      upstream.status,
-      detail
-        ? `OBARITO Intelligence error: ${detail.slice(0, 500)}`
-        : `OBARITO Intelligence error: ${upstream.status}`,
-    );
+    let code = "INFERENCE_UNAVAILABLE";
+    try {
+      const body = JSON.parse(detail) as {
+        code?: string;
+        error?: { code?: string };
+      };
+      code = body.error?.code ?? body.code ?? code;
+    } catch {}
+    return jsonError(upstream.status, code, detail.slice(0, 500));
   }
   if (!upstream.body) {
-    return jsonError(502, "OBARITO Intelligence returned no response stream.");
+    return jsonError(502, "INFERENCE_RESPONSE_INVALID");
   }
 
-  const response = new NextResponse(normalizeStream(upstream.body), {
+  const response = new NextResponse(upstream.body, {
     status: 200,
     headers: {
-      "content-type": "text/plain; charset=utf-8",
+      "content-type":
+        upstream.headers.get("content-type") ?? "text/event-stream",
       "cache-control": "no-cache, no-transform",
       "x-accel-buffering": "no",
     },
   });
-  if (sessionId) {
-    response.cookies.set(SESSION_COOKIE, sessionId, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 24 * 30,
-      path: "/",
-    });
+  if (refreshResponse) copySessionCookie(response, refreshResponse);
+  for (const value of setCookieValues(upstream)) {
+    if (value.startsWith(`${SESSION_COOKIE}=`)) {
+      const pair = value.split(";")[0]?.trim();
+      const token = pair?.slice(pair.indexOf("=") + 1);
+      if (token && /^[A-Za-z0-9._~-]{16,4096}$/.test(token)) {
+        response.cookies.set(SESSION_COOKIE, token, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          path: "/",
+          maxAge: 60 * 60 * 24 * 30,
+        });
+      }
+    }
   }
   return response;
 }

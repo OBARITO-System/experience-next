@@ -8,6 +8,7 @@ import {
   useLocalRuntime,
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
+import { formatObaritoContent } from "@/lib/obarito-result";
 import { useState, type FC } from "react";
 import { MessageSquareIcon, PlusIcon, PanelLeftIcon } from "lucide-react";
 
@@ -42,10 +43,20 @@ const obaritoAdapter: ChatModelAdapter = {
       let detail = "";
       try {
         const data = await response.json();
-        detail =
-          typeof data.error === "string"
-            ? ` ${data.error}`
-            : ` (${response.status})`;
+        if (typeof data.error === "string") {
+          detail = ` ${data.error}`;
+        } else if (data.error && typeof data.error === "object") {
+          const error = data.error as {
+            code?: unknown;
+            detail?: unknown;
+          };
+          const code = typeof error.code === "string" ? error.code : undefined;
+          const detailText =
+            typeof error.detail === "string" ? ` ${error.detail}` : "";
+          detail = code ? ` ${code}${detailText}` : ` (${response.status})`;
+        } else {
+          detail = ` (${response.status})`;
+        }
       } catch {
         detail = ` (${response.status})`;
       }
@@ -55,12 +66,53 @@ const obaritoAdapter: ChatModelAdapter = {
     const reader = response.body
       .pipeThrough(new TextDecoderStream())
       .getReader();
+    let raw = "";
     let text = "";
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
-      text += value;
-      yield { content: [{ type: "text", text }] };
+      if (!done) raw += value;
+      const lines = raw.split(/\r?\n/);
+      raw = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("data:")) {
+          const data = trimmed.slice(5).trim();
+          if (!data || data === "[DONE]") continue;
+          try {
+            const payload = JSON.parse(data) as {
+              choices?: Array<{
+                delta?: { content?: unknown };
+                message?: { content?: unknown };
+                text?: unknown;
+              }>;
+            };
+            const choice = payload.choices?.[0];
+            const delta =
+              (typeof choice?.delta?.content === "string"
+                ? choice.delta.content
+                : "") ||
+              (typeof choice?.message?.content === "string"
+                ? choice.message.content
+                : "") ||
+              (typeof choice?.text === "string" ? choice.text : "");
+            text += delta;
+          } catch {}
+        } else if (trimmed) {
+          text += `${line}\n`;
+        }
+      }
+      yield {
+        content: [{ type: "text", text: formatObaritoContent(text) }],
+      };
+      if (done) {
+        if (raw) {
+          text += raw;
+          yield {
+            content: [{ type: "text", text: formatObaritoContent(text) }],
+          };
+        }
+        return;
+      }
     }
   },
 };
