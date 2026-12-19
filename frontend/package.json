@@ -12,7 +12,7 @@
     "lint:fix": "oxlint --fix && oxfmt"
   },
   "dependencies": {
-    "@assistant-ui/react": "^0.15.36",
+    "@assistant-ui/react": "^0.15.42",
     "@assistant-ui/react-markdown": "0.14.29",
     "@base-ui/react": "^1.9.0",
     "class-variance-authority": "^0.7.1",
