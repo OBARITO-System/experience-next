@@ -9,15 +9,25 @@ import {
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { formatObaritoContent } from "@/lib/obarito-result";
-import { useState, type FC } from "react";
+import { useEffect, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon } from "lucide-react";
+
+const apiUrl = (path: string) => {
+  if (
+    typeof window !== "undefined" &&
+    window.location.pathname.startsWith("/preview-next")
+  ) {
+    return `/preview-next${path}`;
+  }
+  return path;
+};
 
 const toMessages = (messages: readonly ThreadMessage[]) =>
   messages
     .filter((message) => message.role !== "system")
     .map((message) => ({
       role: message.role,
-      text: message.content
+      content: message.content
         .map((part) => (part.type === "text" ? part.text : ""))
         .join(""),
     }));
@@ -29,11 +39,40 @@ const obaritoAdapter: ChatModelAdapter = {
       crypto.randomUUID();
     window.sessionStorage.setItem("obarito-conversation-id", conversationId);
 
-    const response = await fetch("/api/chat", {
+    const recentUser = messages
+      .filter((message) => message.role === "user")
+      .at(-1);
+    const recentText =
+      recentUser?.content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("") ?? "";
+    const nameMatch = recentText.match(
+      /\b(?:call yourself|your name is|assistant name is|change your name to)\s+([A-Za-z][A-Za-z0-9 -]{0,31})[.!?]*$/i,
+    );
+    if (nameMatch) {
+      const nextName = nameMatch[1].trim();
+      window.localStorage.setItem("obarito-assistant-name", nextName);
+      window.dispatchEvent(
+        new CustomEvent("obarito-assistant-name-changed", {
+          detail: nextName,
+        }),
+      );
+    }
+    const assistantName =
+      window.localStorage.getItem("obarito-assistant-name")?.trim() ?? "";
+    const identityMessage = {
+      role: "system",
+      content: `OBARITO is the platform name. ${
+        assistantName
+          ? `Your personal assistant name is ${assistantName}.`
+          : "Use OBARITO as the assistant identity."
+      } Never confuse the user's own name with the assistant's name.`,
+    };
+    const response = await fetch(apiUrl("/api/chat"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        messages: toMessages(messages),
+        messages: [identityMessage, ...toMessages(messages)],
         conversationId,
         guest: true,
       }),
@@ -255,6 +294,207 @@ const FooterActions: FC = () => {
   );
 };
 
+const SettingsPanel: FC<{
+  open: boolean;
+  assistantName: string;
+  accountName: string;
+  onAssistantNameChange: (value: string) => void;
+  onClose: () => void;
+}> = ({ open, assistantName, accountName, onAssistantNameChange, onClose }) => {
+  const [section, setSection] = useState("General");
+  const [language, setLanguage] = useState(() =>
+    typeof window === "undefined"
+      ? "en"
+      : (window.localStorage.getItem("obarito-language") ?? navigator.language),
+  );
+  const [appearance, setAppearance] = useState(() =>
+    typeof window === "undefined"
+      ? "light"
+      : (window.localStorage.getItem("obarito-appearance") ?? "light"),
+  );
+  const [autoPlayback, setAutoPlayback] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.localStorage.getItem("obarito-auto-playback") === "true",
+  );
+  if (!open) return null;
+  const sections = [
+    "General",
+    "Personal Intelligence",
+    "Voice",
+    "Privacy and Data",
+    "Account",
+  ];
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#35101d]/20 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="OBARITO settings"
+    >
+      <button
+        type="button"
+        className="absolute inset-0"
+        aria-label="Close settings"
+        onClick={onClose}
+      />
+      <div className="relative flex max-h-[86dvh] w-full max-w-3xl overflow-hidden rounded-t-3xl border border-[#ead8dd] bg-white shadow-xl sm:h-[620px] sm:rounded-3xl">
+        <aside className="hidden w-56 border-r border-[#ead8dd] bg-[#fffafb] p-3 sm:block">
+          <p className="px-3 py-2 text-sm font-semibold text-[#5c1a2d]">
+            Settings
+          </p>
+          <nav className="mt-2 space-y-1" aria-label="Settings sections">
+            {sections.map((item) => (
+              <button
+                key={item}
+                type="button"
+                className={`w-full rounded-lg px-3 py-2 text-left text-sm ${
+                  section === item
+                    ? "bg-[#f7edf0] font-semibold text-[#7d1f3b]"
+                    : "text-[#71545e] hover:bg-[#fff5f7]"
+                }`}
+                onClick={() => setSection(item)}
+              >
+                {item}
+              </button>
+            ))}
+          </nav>
+        </aside>
+        <div className="min-w-0 flex-1 overflow-y-auto p-5 sm:p-7">
+          <div className="mb-6 flex items-center justify-between">
+            <h2 className="text-lg font-semibold text-[#3d1824]">{section}</h2>
+            <button
+              type="button"
+              className="rounded-lg border border-[#ead8dd] px-3 py-1.5 text-sm text-[#71545e]"
+              onClick={onClose}
+            >
+              Close
+            </button>
+          </div>
+          {section === "General" && (
+            <div className="space-y-5">
+              <label className="block">
+                <span className="mb-2 block text-sm font-medium">Language</span>
+                <select
+                  value={language}
+                  onChange={(event) => {
+                    setLanguage(event.target.value);
+                    window.localStorage.setItem(
+                      "obarito-language",
+                      event.target.value,
+                    );
+                  }}
+                  className="w-full rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                >
+                  {["en", "es", "fr", "de", "ar", "zh-Hans", "zh-Hant"].map(
+                    (value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ),
+                  )}
+                </select>
+              </label>
+              <label className="block">
+                <span className="mb-2 block text-sm font-medium">
+                  Appearance
+                </span>
+                <select
+                  value={appearance}
+                  onChange={(event) => {
+                    setAppearance(event.target.value);
+                    window.localStorage.setItem(
+                      "obarito-appearance",
+                      event.target.value,
+                    );
+                  }}
+                  className="w-full rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                >
+                  <option value="light">Light</option>
+                  <option value="system">System</option>
+                </select>
+              </label>
+            </div>
+          )}
+          {section === "Personal Intelligence" && (
+            <label className="block">
+              <span className="mb-2 block text-sm font-medium">
+                Personal assistant name
+              </span>
+              <input
+                value={assistantName}
+                onChange={(event) => onAssistantNameChange(event.target.value)}
+                placeholder="OBARITO"
+                maxLength={32}
+                className="w-full rounded-xl border border-[#d9adb9] px-3 py-2.5"
+              />
+              <span className="mt-2 block text-xs text-[#8d6874]">
+                This is the assistant's name, not your account name.
+              </span>
+            </label>
+          )}
+          {section === "Voice" && (
+            <label className="flex items-center justify-between gap-4 rounded-xl border border-[#ead8dd] p-4">
+              <span>
+                <span className="block text-sm font-medium">
+                  Automatic playback
+                </span>
+                <span className="block text-xs text-[#8d6874]">
+                  Playback support is only enabled when the voice service is
+                  available.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={autoPlayback}
+                onChange={(event) => {
+                  setAutoPlayback(event.target.checked);
+                  window.localStorage.setItem(
+                    "obarito-auto-playback",
+                    String(event.target.checked),
+                  );
+                }}
+              />
+            </label>
+          )}
+          {section === "Privacy and Data" && (
+            <div className="space-y-3 text-sm text-[#71545e]">
+              <p>
+                Guest preferences are stored only in this browser. Account data
+                is managed by the authorized OBARITO Platform.
+              </p>
+              <button
+                type="button"
+                className="rounded-xl border border-[#d9adb9] px-3 py-2"
+                onClick={() => {
+                  window.localStorage.removeItem("obarito-assistant-name");
+                  window.localStorage.removeItem("obarito-language");
+                  window.localStorage.removeItem("obarito-appearance");
+                  window.localStorage.removeItem("obarito-auto-playback");
+                  onAssistantNameChange("");
+                }}
+              >
+                Clear local preferences
+              </button>
+            </div>
+          )}
+          {section === "Account" && (
+            <div className="space-y-3">
+              <p className="text-sm text-[#71545e]">
+                Current account: <strong>{accountName}</strong>
+              </p>
+              <p className="text-xs text-[#8d6874]">
+                Sign-in and sign-out use the existing OBARITO Platform session
+                when available.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 type ConversationSummary = {
   conversationId: string;
   title?: string;
@@ -268,9 +508,12 @@ const ConversationHistory: FC<{
   onReload: () => void;
 }> = ({ items, search, onSearch, onReload }) => {
   const aui = useAui();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const openConversation = async (conversationId: string) => {
     const response = await fetch(
-      `/api/conversations/${encodeURIComponent(conversationId)}`,
+      apiUrl(`/api/conversations/${encodeURIComponent(conversationId)}`),
     );
     if (!response.ok) return;
     const messages = (await response.json()) as Array<{
@@ -296,27 +539,25 @@ const ConversationHistory: FC<{
     }, 0);
   };
   const renameConversation = async (item: ConversationSummary) => {
-    const title = window.prompt("Conversation title", item.title ?? "");
-    if (!title?.trim()) return;
-    await fetch("/api/conversations", {
+    if (!renameTitle.trim()) return;
+    await fetch(apiUrl("/api/conversations"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         conversationId: item.conversationId,
-        title: title.trim(),
+        title: renameTitle.trim(),
       }),
     });
+    setEditingId(null);
     onReload();
   };
   const deleteConversation = async (item: ConversationSummary) => {
-    if (!window.confirm(`Delete "${item.title ?? "this conversation"}"?`)) {
-      return;
-    }
-    await fetch("/api/conversations", {
+    await fetch(apiUrl("/api/conversations"), {
       method: "DELETE",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ arg: { conversationId: item.conversationId } }),
     });
+    setDeletingId(null);
     onReload();
   };
 
@@ -344,31 +585,81 @@ const ConversationHistory: FC<{
             key={item.conversationId}
             className="group flex items-center rounded-xl hover:bg-[#f7edf0]"
           >
-            <button
-              type="button"
-              className="min-w-0 flex-1 px-3 py-2.5 text-left"
-              onClick={() => void openConversation(item.conversationId)}
-            >
-              <span className="block truncate text-sm text-[#6f1d34]">
-                {item.title ?? "New conversation"}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="px-2 py-2 text-xs text-[#8d5c69] hover:text-[#7d1f3b]"
-              aria-label={`Rename ${item.title ?? "conversation"}`}
-              onClick={() => void renameConversation(item)}
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              className="px-2 py-2 text-xs text-[#8d5c69] hover:text-[#8b1d36]"
-              aria-label={`Delete ${item.title ?? "conversation"}`}
-              onClick={() => void deleteConversation(item)}
-            >
-              Delete
-            </button>
+            {editingId === item.conversationId ? (
+              <div className="flex w-full gap-2 p-2">
+                <input
+                  value={renameTitle}
+                  onChange={(event) => setRenameTitle(event.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-[#d9adb9] px-2 py-1.5 text-sm"
+                  aria-label="Conversation title"
+                />
+                <button
+                  type="button"
+                  className="text-xs font-semibold text-[#7d1f3b]"
+                  onClick={() => void renameConversation(item)}
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  className="text-xs text-[#8d6874]"
+                  onClick={() => setEditingId(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : deletingId === item.conversationId ? (
+              <div className="flex w-full items-center gap-2 p-2 text-xs">
+                <span className="min-w-0 flex-1 text-[#71545e]">
+                  Delete this conversation?
+                </span>
+                <button
+                  type="button"
+                  className="font-semibold text-[#8b1d36]"
+                  onClick={() => void deleteConversation(item)}
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  className="text-[#8d6874]"
+                  onClick={() => setDeletingId(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 px-3 py-2.5 text-left"
+                  onClick={() => void openConversation(item.conversationId)}
+                >
+                  <span className="block truncate text-sm text-[#6f1d34]">
+                    {item.title ?? "New conversation"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="px-2 py-2 text-xs text-[#8d5c69] hover:text-[#7d1f3b]"
+                  aria-label={`Rename ${item.title ?? "conversation"}`}
+                  onClick={() => {
+                    setEditingId(item.conversationId);
+                    setRenameTitle(item.title ?? "");
+                  }}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="px-2 py-2 text-xs text-[#8d5c69] hover:text-[#8b1d36]"
+                  aria-label={`Delete ${item.title ?? "conversation"}`}
+                  onClick={() => setDeletingId(item.conversationId)}
+                >
+                  Delete
+                </button>
+              </>
+            )}
           </div>
         ))}
       </div>
@@ -437,6 +728,7 @@ export const Assistant = () => {
     return saved === "conversation" ? "conversation" : "simple";
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [historySearch, setHistorySearch] = useState("");
   const [accountName, setAccountName] = useState("Guest");
@@ -445,9 +737,34 @@ export const Assistant = () => {
     return window.localStorage.getItem("obarito-assistant-name")?.trim() ?? "";
   });
 
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const nextName =
+        event instanceof CustomEvent && typeof event.detail === "string"
+          ? event.detail
+          : "";
+      setAssistantName(nextName);
+    };
+    window.addEventListener("obarito-assistant-name-changed", listener);
+    return () =>
+      window.removeEventListener("obarito-assistant-name-changed", listener);
+  }, []);
+
+  const changeAssistantName = (value: string) => {
+    const trimmed = value.trim().slice(0, 32);
+    setAssistantName(trimmed);
+    if (trimmed) {
+      window.localStorage.setItem("obarito-assistant-name", trimmed);
+    } else {
+      window.localStorage.removeItem("obarito-assistant-name");
+    }
+  };
+
   const loadHistory = async (search = historySearch) => {
     const response = await fetch(
-      `/api/conversations${search ? `?search=${encodeURIComponent(search)}` : ""}`,
+      apiUrl(
+        `/api/conversations${search ? `?search=${encodeURIComponent(search)}` : ""}`,
+      ),
     );
     if (!response.ok) return;
     const body = (await response.json()) as {
@@ -457,7 +774,7 @@ export const Assistant = () => {
   };
 
   const loadAccount = async () => {
-    const response = await fetch("/api/chat");
+    const response = await fetch(apiUrl("/api/chat"));
     if (!response.ok) return;
     const body = (await response.json()) as {
       user?: { name?: unknown; obaritoKind?: unknown } | null;
@@ -487,12 +804,11 @@ export const Assistant = () => {
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_15%,rgba(238,176,195,0.38),transparent_28rem)]" />
           <header className="relative z-10 flex h-16 items-center justify-between px-4 sm:px-7">
             <div className="flex items-center gap-3">
-              <div
-                className="flex size-9 items-center justify-center rounded-full bg-[#7d1f3b] text-sm font-semibold text-white"
-                aria-label="OBARITO"
-              >
-                O
-              </div>
+              <img
+                src={apiUrl("/obarito/logo.svg")}
+                alt="OBARITO"
+                className="size-9 object-contain"
+              />
               <div>
                 <p className="text-sm font-semibold tracking-[0.16em] text-[#5c1a2d]">
                   OBARITO
@@ -507,23 +823,7 @@ export const Assistant = () => {
                 className="flex size-9 items-center justify-center rounded-full border border-[#d9adb9] bg-white/80 text-xs font-semibold text-[#7d1f3b]"
                 aria-label="Assistant settings"
                 title="Assistant settings"
-                onClick={() => {
-                  const name = window.prompt(
-                    "Choose a personal name for your assistant",
-                    assistantName,
-                  );
-                  if (name === null) return;
-                  const trimmed = name.trim().slice(0, 32);
-                  setAssistantName(trimmed);
-                  if (trimmed) {
-                    window.localStorage.setItem(
-                      "obarito-assistant-name",
-                      trimmed,
-                    );
-                  } else {
-                    window.localStorage.removeItem("obarito-assistant-name");
-                  }
-                }}
+                onClick={() => setSettingsOpen(true)}
               >
                 Settings
               </button>
@@ -555,23 +855,7 @@ export const Assistant = () => {
                 className="hidden size-9 items-center justify-center rounded-full border border-[#d9adb9] bg-white text-xs font-semibold text-[#7d1f3b] sm:flex"
                 aria-label="Assistant settings"
                 title="Assistant settings"
-                onClick={() => {
-                  const name = window.prompt(
-                    "Choose a personal name for your assistant",
-                    assistantName,
-                  );
-                  if (name === null) return;
-                  const trimmed = name.trim().slice(0, 32);
-                  setAssistantName(trimmed);
-                  if (trimmed) {
-                    window.localStorage.setItem(
-                      "obarito-assistant-name",
-                      trimmed,
-                    );
-                  } else {
-                    window.localStorage.removeItem("obarito-assistant-name");
-                  }
-                }}
+                onClick={() => setSettingsOpen(true)}
               >
                 Set
               </button>
@@ -589,9 +873,12 @@ export const Assistant = () => {
                 <PanelLeftIcon className="size-5" />
               </button>
               <div className="flex items-center gap-2">
-                <div className="flex size-8 items-center justify-center rounded-full bg-[#7d1f3b] text-xs font-semibold text-white">
-                  O
-                </div>
+                <img
+                  src={apiUrl("/obarito/logo.svg")}
+                  alt=""
+                  className="size-8 object-contain"
+                  aria-hidden="true"
+                />
                 <p className="text-sm font-semibold tracking-[0.12em] text-[#5c1a2d]">
                   OBARITO
                 </p>
@@ -639,6 +926,13 @@ export const Assistant = () => {
           </div>
         </main>
       )}
+      <SettingsPanel
+        open={settingsOpen}
+        assistantName={assistantName}
+        accountName={accountName}
+        onAssistantNameChange={changeAssistantName}
+        onClose={() => setSettingsOpen(false)}
+      />
     </AssistantRuntimeProvider>
   );
 };

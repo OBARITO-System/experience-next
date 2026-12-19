@@ -9,7 +9,8 @@ const JSON_TYPE = "application/json";
 
 type ChatMessage = {
   role: "system" | "user" | "assistant";
-  content: string;
+  content?: string;
+  text?: string;
 };
 
 const jsonError = (status: number, code: string, detail?: string) =>
@@ -327,6 +328,28 @@ export async function POST(request: NextRequest) {
   if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
     return jsonError(400, "INVALID_REQUEST");
   }
+  payload.messages = payload.messages
+    .filter(
+      (message) =>
+        message && ["system", "user", "assistant"].includes(message.role),
+    )
+    .map((message) => ({
+      role: message.role,
+      content:
+        typeof message.content === "string"
+          ? message.content
+          : typeof message.text === "string"
+            ? message.text
+            : "",
+    }));
+  if (
+    payload.messages.length === 0 ||
+    payload.messages.some(
+      (message) => !message.content || message.content.length > 500000,
+    )
+  ) {
+    return jsonError(400, "INVALID_REQUEST");
+  }
 
   let session = cookieValue(request);
   let refreshResponse: Response | undefined;
@@ -390,7 +413,7 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  const chat = async () =>
+  const chat = async (stream: boolean) =>
     fetch(chatUrl, {
       method: "POST",
       headers: {
@@ -403,7 +426,7 @@ export async function POST(request: NextRequest) {
         model,
         messages: payload.messages,
         max_tokens: 4096,
-        stream: true,
+        stream,
       }),
       redirect: "error",
       signal: request.signal,
@@ -411,7 +434,7 @@ export async function POST(request: NextRequest) {
 
   let upstream: Response;
   try {
-    upstream = await chat();
+    upstream = await chat(true);
   } catch (error) {
     if (request.signal.aborted) {
       return new NextResponse(null, { status: 499 });
@@ -437,9 +460,32 @@ export async function POST(request: NextRequest) {
     activeSession = refreshed.session;
     refreshResponse = refreshed.upstream;
     try {
-      upstream = await chat();
+      upstream = await chat(true);
     } catch {
       return jsonError(503, "INFERENCE_UNAVAILABLE");
+    }
+  }
+
+  if (!upstream.ok) {
+    const detail = await upstream.text();
+    let code = "";
+    try {
+      const body = JSON.parse(detail) as {
+        code?: string;
+        error?: { code?: string };
+      };
+      code = body.error?.code ?? body.code ?? "";
+    } catch {}
+    if (
+      code === "INFERENCE_RECOVERY_FAILED" ||
+      code === "INVALID_INFERENCE_REQUEST" ||
+      upstream.status === 400
+    ) {
+      try {
+        upstream = await chat(false);
+      } catch {
+        return jsonError(503, "INFERENCE_UNAVAILABLE");
+      }
     }
   }
 
@@ -457,6 +503,42 @@ export async function POST(request: NextRequest) {
   }
   if (!upstream.body) {
     return jsonError(502, "INFERENCE_RESPONSE_INVALID");
+  }
+  if (
+    upstream.headers
+      .get("content-type")
+      ?.toLowerCase()
+      .includes("application/json")
+  ) {
+    try {
+      const completion = (await upstream.json()) as {
+        choices?: Array<{ message?: { content?: unknown } }>;
+      };
+      const content =
+        typeof completion.choices?.[0]?.message?.content === "string"
+          ? completion.choices[0].message.content
+          : "";
+      if (conversationId && lastUser) {
+        await saveConversationMessage({
+          request,
+          session: activeSession,
+          conversationId,
+          message: { role: "assistant", content: visibleStreamText(content) },
+          model,
+        });
+      }
+      const response = new NextResponse(content, {
+        status: 200,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-cache, no-transform",
+        },
+      });
+      if (refreshResponse) copySessionCookie(response, refreshResponse);
+      return response;
+    } catch {
+      return jsonError(502, "INFERENCE_RESPONSE_INVALID");
+    }
   }
 
   let rawStream = "";
