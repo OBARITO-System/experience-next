@@ -9,7 +9,8 @@
     "format": "oxfmt --check",
     "format:fix": "oxfmt",
     "lint": "oxlint && oxfmt --check",
-    "lint:fix": "oxlint --fix && oxfmt"
+    "lint:fix": "oxlint --fix && oxfmt",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.42",

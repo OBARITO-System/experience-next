@@ -721,6 +721,11 @@ const SettingsPanel: FC<{
       typeof window !== "undefined" &&
       window.localStorage.getItem("obarito-auto-playback") === "true",
   );
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.documentElement.dir =
+      language.startsWith("ar") || language.startsWith("he") ? "rtl" : "ltr";
+  }, [language]);
   if (!open) return null;
   const sections = [
     "General",
@@ -790,13 +795,20 @@ const SettingsPanel: FC<{
                   }}
                   className="w-full rounded-xl border border-[#d9adb9] px-3 py-2.5"
                 >
-                  {["en", "es", "fr", "de", "ar", "zh-Hans", "zh-Hant"].map(
-                    (value) => (
-                      <option key={value} value={value}>
-                        {value}
-                      </option>
-                    ),
-                  )}
+                  {[
+                    "en",
+                    "bn",
+                    "es",
+                    "fr",
+                    "de",
+                    "ar",
+                    "zh-Hans",
+                    "zh-Hant",
+                  ].map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label className="block">
@@ -898,6 +910,26 @@ const SettingsPanel: FC<{
                 >
                   Sign in
                 </a>
+                <a
+                  href={`${window.location.origin}/login?mode=create`}
+                  className="rounded-xl border border-[#d9adb9] px-3 py-2 text-sm text-[#71545e]"
+                >
+                  Sign up
+                </a>
+                {!accountName.startsWith("Guest") && (
+                  <button
+                    type="button"
+                    className="rounded-xl border border-[#d9adb9] px-3 py-2 text-sm text-[#71545e]"
+                    onClick={async () => {
+                      await fetch(apiUrl("/api/account/logout"), {
+                        method: "POST",
+                      });
+                      window.location.reload();
+                    }}
+                  >
+                    Sign out
+                  </button>
+                )}
                 <a
                   href={`${window.location.origin}/c/new`}
                   className="rounded-xl border border-[#d9adb9] px-3 py-2 text-sm text-[#71545e]"
@@ -1059,7 +1091,7 @@ const ConversationHistory: FC<{
                 </button>
                 <button
                   type="button"
-                  className="px-2 py-2 text-xs text-[#8d5c69] hover:text-[#7d1f3b]"
+                  className="px-2 py-2 text-xs text-[#8d5c69] opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-[#7d1f3b] focus:opacity-100"
                   aria-label={`Rename ${item.title ?? "conversation"}`}
                   onClick={() => {
                     setEditingId(item.conversationId);
@@ -1070,7 +1102,7 @@ const ConversationHistory: FC<{
                 </button>
                 <button
                   type="button"
-                  className="px-2 py-2 text-xs text-[#8d5c69] hover:text-[#8b1d36]"
+                  className="px-2 py-2 text-xs text-[#8d5c69] opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-[#8b1d36] focus:opacity-100"
                   aria-label={`Delete ${item.title ?? "conversation"}`}
                   onClick={() => setDeletingId(item.conversationId)}
                 >

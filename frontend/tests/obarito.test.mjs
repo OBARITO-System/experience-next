@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+test("Golf is the assistant name, not the user's name", async () => {
+  const { resolveObaritoIdentity, assistantWelcome } =
+    await import("../lib/identity.ts");
+  const identity = resolveObaritoIdentity({
+    assistantName: "Golf",
+    userName: "Abrarul Hasan",
+  });
+  assert.equal(identity.platformName, "OBARITO");
+  assert.equal(identity.assistantName, "Golf");
+  assert.equal(identity.userName, "Abrarul Hasan");
+  assert.equal(
+    assistantWelcome(identity),
+    "Golf is ready. What would you like to explore?",
+  );
+});
+
+test("OBARITO result markers are decoded and raw markers are removed", async () => {
+  const { parseObaritoResult, formatObaritoContent } =
+    await import("../lib/obarito-result.ts");
+  const result = {
+    schemaVersion: 1,
+    kind: "text",
+    id: "result-1",
+    content: "Safe text",
+    status: "completed",
+  };
+  const encoded = Buffer.from(JSON.stringify(result), "utf8").toString(
+    "base64url",
+  );
+  const parsed = parseObaritoResult(`Before\n<!--OBARITO_RESULT:${encoded}-->`);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.prefix, "Before");
+  assert.equal(parsed.result.content, "Safe text");
+  assert.equal(
+    formatObaritoContent(`Before\n<!--OBARITO_RESULT:${encoded}-->`),
+    "Before\n\nSafe text",
+  );
+});

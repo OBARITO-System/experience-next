@@ -36,6 +36,7 @@ import {
   SquareIcon,
 } from "lucide-react";
 import type { FC } from "react";
+import { assistantWelcome, resolveObaritoIdentity } from "@/lib/identity";
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -157,12 +158,14 @@ const ThreadScrollToBottom: FC = () => {
 };
 
 const ThreadWelcome: FC<{ assistantName?: string }> = ({ assistantName }) => {
+  const identity = resolveObaritoIdentity({
+    assistantName,
+    userName: "Guest",
+  });
   return (
     <div className="aui-thread-welcome-root mb-6 flex flex-col px-2">
       <p className="aui-thread-welcome-message-inner fade-in slide-in-from-bottom-1 animate-in fill-mode-both text-2xl font-medium tracking-tight duration-200 motion-reduce:animate-none">
-        {assistantName
-          ? `${assistantName}, what would you like to explore?`
-          : "What can OBARITO help you explore?"}
+        {assistantWelcome(identity)}
       </p>
     </div>
   );
