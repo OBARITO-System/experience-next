@@ -1,5 +1,23 @@
 # cmdfold
 
+## 0.2.0
+
+### Minor Changes
+
+- [#11448](https://github.com/assistant-ui/assistant-ui/pull/11448) [`23a09af`](https://github.com/assistant-ui/assistant-ui/commit/23a09afa77833fc64113c1a6e01efedb98755b89) - <!-- caret-break: intended --> ([@Yonom](https://github.com/Yonom))
+  
+  feat!: `fold(command)` returns a `Folded`: the laid-out `text`, each command's lines and role (`"read"`, `"edit"` or `"neutral"`, read in context: a `cd` a write depends on is not a read), the structure lines of a loop, `if` or group that only reads, and the command's `parts` (plumbing, and code in another language: inline code such as `python3 -c`, and a heredoc body a program reads as code). Migration: replace `fold(command)` with `fold(command).text`.
+
+### Patch Changes
+
+- [#11457](https://github.com/assistant-ui/assistant-ui/pull/11457) [`52b6644`](https://github.com/assistant-ui/assistant-ui/commit/52b66443136c519212b117d79b663d4eea43e4e6) - fix: read CLI subcommands that only look as reads in any CLI (`ant auth status`, `vercel ls`, `kubectl get`, `aws … describe-*`), and any program given only `-v`, `-V`, `--version`, `-h` or `--help` (`node -v`) ([@Yonom](https://github.com/Yonom))
+  
+  fix: a background job last in a subshell keeps its `)` on its line (`(server &);`)
+  
+  fix: a variable assignment (`x=1`, `f=$(…)`, `export`, `local`) takes the role of what its substitutions run, and a multi-line `f=$(` and its `)` read with it
+
+- [#11466](https://github.com/assistant-ui/assistant-ui/pull/11466) [`5811642`](https://github.com/assistant-ui/assistant-ui/commit/58116427cfb3c45daf43c98d3e0f88784da70df3) - fix: inline code that writes files (`fs.writeFileSync`, `open(…, "w")`, `File.write`) is an edit, and code that runs other programs or loads code of its own is neutral; `perl -pi -e` edits, and clustered switches (`perl -lne`, `ruby -pe`, `node -pe`) take code ([@Yonom](https://github.com/Yonom))
+
 ## 0.1.3
 
 ### Patch Changes
