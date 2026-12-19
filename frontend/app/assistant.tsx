@@ -13,13 +13,7 @@ import { useEffect, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon } from "lucide-react";
 
 const apiUrl = (path: string) => {
-  if (
-    typeof window !== "undefined" &&
-    window.location.pathname.startsWith("/preview-next")
-  ) {
-    return `/preview-next${path}`;
-  }
-  return path;
+  return `/preview-next${path}`;
 };
 
 const toMessages = (messages: readonly ThreadMessage[]) =>
@@ -262,35 +256,104 @@ const VoiceControl: FC = () => {
 };
 
 const FooterActions: FC = () => {
-  const aui = useAui();
-  const start = (prompt: string) => {
-    aui.composer.setText(prompt);
-    void aui.composer.send();
+  const [active, setActive] = useState<string | null>(null);
+  const origin =
+    typeof window === "undefined"
+      ? "https://obarito.tech"
+      : window.location.origin;
+  const content: Record<
+    string,
+    { title: string; body: string; link?: string; linkLabel?: string }
+  > = {
+    About: {
+      title: "About OBARITO",
+      body: "OBARITO is a universal intelligent interface for text, voice and structured digital activities, combining personal intelligence and public knowledge.",
+      link: "https://briefing.redfortops.com/",
+      linkLabel: "Open the OBARITO briefing",
+    },
+    Contact: {
+      title: "Contact",
+      body: "Use the established OBARITO contact page for support and business inquiries.",
+      link: "https://redfortops.com/contact",
+      linkLabel: "Open contact",
+    },
+    Feedback: {
+      title: "Feedback",
+      body: "Submit feedback through the existing OBARITO feedback page. No feedback submission is simulated in this preview.",
+      link: `${origin}/obarito/feedback.html`,
+      linkLabel: "Open feedback form",
+    },
+    Report: {
+      title: "Report",
+      body: "Use the existing OBARITO report page to submit a real issue or concern.",
+      link: `${origin}/obarito/report.html`,
+      linkLabel: "Open report form",
+    },
+    Privacy: {
+      title: "Privacy",
+      body: "Guest preferences are stored locally in this browser. Account and personal data remain protected by the existing OBARITO Platform.",
+      link: `${origin}/obarito/privacy.html`,
+      linkLabel: "Open privacy",
+    },
+    Terms: {
+      title: "Terms",
+      body: "Open the established OBARITO terms for the authoritative conditions.",
+      link: `${origin}/obarito/terms.html`,
+      linkLabel: "Open terms",
+    },
+    "What's New": {
+      title: "What's New",
+      body: "Released: independent Next.js preview, two shared presentations, guest/model contract, real session routing and settings.\n\nExperimental: browser voice fallback and structured result rendering.\n\nPlanned: LiveKit voice, wake-word enrollment, Knowledge economy actions and expanded account workflows.",
+    },
   };
   return (
-    <footer className="absolute bottom-1 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-full border border-[#ead8dd] bg-white/80 px-2 py-1 text-xs text-[#7d5260] shadow-sm sm:flex">
-      {[
-        ["About", "Tell me about OBARITO in my language."],
-        ["Contact", "How can I contact OBARITO support?"],
-        ["Feedback", "I want to give OBARITO feedback."],
-        ["Report", "Help me report an issue or concern."],
-        ["Privacy", "Explain OBARITO's privacy information."],
-        ["Terms", "Explain OBARITO's terms in plain language."],
-        [
-          "What's New",
-          "Summarize OBARITO's released and planned capabilities.",
-        ],
-      ].map(([label, prompt]) => (
-        <button
-          key={label}
-          type="button"
-          className="rounded-full px-2 py-1 hover:bg-[#f7edf0] focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
-          onClick={() => start(prompt)}
+    <>
+      <footer className="absolute bottom-1 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-full border border-[#ead8dd] bg-white/80 px-2 py-1 text-xs text-[#7d5260] shadow-sm sm:flex">
+        {Object.keys(content).map((label) => (
+          <button
+            key={label}
+            type="button"
+            className="rounded-full px-2 py-1 hover:bg-[#f7edf0] focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
+            onClick={() => setActive(label)}
+          >
+            {label}
+          </button>
+        ))}
+      </footer>
+      {active && (
+        <div
+          className="fixed bottom-16 left-1/2 z-40 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 rounded-2xl border border-[#ead8dd] bg-white p-5 shadow-xl"
+          role="dialog"
+          aria-label={content[active].title}
         >
-          {label}
-        </button>
-      ))}
-    </footer>
+          <div className="flex items-start justify-between gap-4">
+            <h2 className="text-base font-semibold text-[#3d1824]">
+              {content[active].title}
+            </h2>
+            <button
+              type="button"
+              className="text-sm text-[#71545e]"
+              onClick={() => setActive(null)}
+            >
+              Close
+            </button>
+          </div>
+          <p className="mt-3 text-sm leading-6 whitespace-pre-line text-[#71545e]">
+            {content[active].body}
+          </p>
+          {content[active].link && (
+            <a
+              href={content[active].link}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-4 inline-flex rounded-lg bg-[#7d1f3b] px-3 py-2 text-sm font-semibold text-white"
+            >
+              {content[active].linkLabel}
+            </a>
+          )}
+        </div>
+      )}
+    </>
   );
 };
 
@@ -487,6 +550,20 @@ const SettingsPanel: FC<{
                 Sign-in and sign-out use the existing OBARITO Platform session
                 when available.
               </p>
+              <div className="flex gap-2">
+                <a
+                  href={`${window.location.origin}/login`}
+                  className="rounded-xl bg-[#7d1f3b] px-3 py-2 text-sm font-semibold text-white"
+                >
+                  Sign in
+                </a>
+                <a
+                  href={`${window.location.origin}/c/new`}
+                  className="rounded-xl border border-[#d9adb9] px-3 py-2 text-sm text-[#71545e]"
+                >
+                  Account
+                </a>
+              </div>
             </div>
           )}
         </div>
