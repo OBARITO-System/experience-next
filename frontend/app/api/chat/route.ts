@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { sanitizeConversationMessages } from "../../../lib/conversation-context";
 
 export const runtime = "nodejs";
 
@@ -137,18 +138,22 @@ const saveConversationMessage = async ({
   conversationId,
   message,
   model,
+  messageId,
+  parentMessageId,
 }: {
   request: NextRequest;
   session: string;
   conversationId: string;
   message: ChatMessage;
   model: string;
+  messageId: string;
+  parentMessageId: string;
 }) => {
   const url = experienceUrl(
     `/api/messages/${encodeURIComponent(conversationId)}`,
   );
   if (!url) return;
-  await fetch(url, {
+  const response = await fetch(url, {
     method: "POST",
     headers: {
       accept: JSON_TYPE,
@@ -158,8 +163,8 @@ const saveConversationMessage = async ({
     },
     body: JSON.stringify({
       conversationId,
-      messageId: crypto.randomUUID(),
-      parentMessageId: "00000000-0000-0000-0000-000000000000",
+      messageId,
+      parentMessageId,
       text: message.content,
       sender: message.role === "user" ? "User" : "OBARITO",
       isCreatedByUser: message.role === "user",
@@ -170,6 +175,7 @@ const saveConversationMessage = async ({
     redirect: "error",
     signal: request.signal,
   }).catch(() => undefined);
+  return Boolean(response?.ok);
 };
 
 const saveConversationTitle = async ({
@@ -185,7 +191,7 @@ const saveConversationTitle = async ({
 }) => {
   const url = experienceUrl("/api/convos/update");
   if (!url) return;
-  await fetch(url, {
+  const response = await fetch(url, {
     method: "POST",
     headers: {
       accept: JSON_TYPE,
@@ -197,6 +203,7 @@ const saveConversationTitle = async ({
     redirect: "error",
     signal: request.signal,
   }).catch(() => undefined);
+  return Boolean(response?.ok);
 };
 
 const refresh = async (request: NextRequest, existingSession?: string) => {
@@ -328,20 +335,22 @@ export async function POST(request: NextRequest) {
   if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
     return jsonError(400, "INVALID_REQUEST");
   }
-  payload.messages = payload.messages
-    .filter(
-      (message) =>
-        message && ["system", "user", "assistant"].includes(message.role),
-    )
-    .map((message) => ({
-      role: message.role,
-      content:
-        typeof message.content === "string"
-          ? message.content
-          : typeof message.text === "string"
-            ? message.text
-            : "",
-    }));
+  payload.messages = sanitizeConversationMessages(
+    payload.messages
+      .filter(
+        (message) =>
+          message && ["system", "user", "assistant"].includes(message.role),
+      )
+      .map((message) => ({
+        role: message.role,
+        content:
+          typeof message.content === "string"
+            ? message.content
+            : typeof message.text === "string"
+              ? message.text
+              : "",
+      })),
+  );
   if (
     payload.messages.length === 0 ||
     payload.messages.some(
@@ -397,13 +406,17 @@ export async function POST(request: NextRequest) {
   const lastUser = [...payload.messages]
     .reverse()
     .find((message) => message.role === "user");
+  const userMessageId = crypto.randomUUID();
+  let persistenceStatus = "none";
   if (conversationId && lastUser) {
-    await saveConversationMessage({
+    const userPersisted = await saveConversationMessage({
       request,
       session: activeSession,
       conversationId,
       message: lastUser,
       model,
+      messageId: userMessageId,
+      parentMessageId: "00000000-0000-0000-0000-000000000000",
     });
     await saveConversationTitle({
       request,
@@ -411,6 +424,7 @@ export async function POST(request: NextRequest) {
       conversationId,
       title: titleFrom(payload.messages),
     });
+    persistenceStatus = userPersisted ? "partial" : "failed";
   }
 
   const chat = async (stream: boolean) =>
@@ -425,7 +439,7 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         model,
         messages: payload.messages,
-        max_tokens: 4096,
+        max_tokens: 512,
         stream,
       }),
       redirect: "error",
@@ -519,19 +533,23 @@ export async function POST(request: NextRequest) {
           ? completion.choices[0].message.content
           : "";
       if (conversationId && lastUser) {
-        await saveConversationMessage({
+        const assistantPersisted = await saveConversationMessage({
           request,
           session: activeSession,
           conversationId,
           message: { role: "assistant", content: visibleStreamText(content) },
           model,
+          messageId: crypto.randomUUID(),
+          parentMessageId: userMessageId,
         });
+        if (assistantPersisted) persistenceStatus = "complete";
       }
       const response = new NextResponse(content, {
         status: 200,
         headers: {
           "content-type": "text/plain; charset=utf-8",
           "cache-control": "no-cache, no-transform",
+          "x-obarito-persistence": persistenceStatus,
         },
       });
       if (refreshResponse) copySessionCookie(response, refreshResponse);
@@ -553,7 +571,7 @@ export async function POST(request: NextRequest) {
             },
             async flush() {
               rawStream += streamDecoder.decode();
-              await saveConversationMessage({
+              const assistantPersisted = await saveConversationMessage({
                 request,
                 session: activeSession,
                 conversationId,
@@ -562,7 +580,10 @@ export async function POST(request: NextRequest) {
                   content: visibleStreamText(rawStream),
                 },
                 model,
+                messageId: crypto.randomUUID(),
+                parentMessageId: userMessageId,
               });
+              if (assistantPersisted) persistenceStatus = "complete";
             },
           }),
         )

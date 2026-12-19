@@ -30,11 +30,14 @@ export async function POST(request: NextRequest) {
     redirect: "error",
     signal: request.signal,
   });
-  const body = await response.text();
-  const next = new NextResponse(body, {
-    status: response.status,
-    headers: { "content-type": "application/json" },
-  });
+  const body = response.status === 204 ? null : await response.text();
+  const next =
+    body === null
+      ? new NextResponse(null, { status: response.status })
+      : new NextResponse(body, {
+          status: response.status,
+          headers: { "content-type": "application/json" },
+        });
   if (response.ok) {
     next.cookies.set(SESSION_COOKIE, "", {
       httpOnly: true,

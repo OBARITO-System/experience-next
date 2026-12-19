@@ -10,6 +10,7 @@ import {
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { formatObaritoContent } from "@/lib/obarito-result";
+import { sanitizeConversationMessages } from "@/lib/conversation-context";
 import { useEffect, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon } from "lucide-react";
 
@@ -18,27 +19,48 @@ const apiUrl = (path: string) => {
 };
 
 const toMessages = (messages: readonly ThreadMessage[]) =>
-  messages
-    .filter((message) => message.role !== "system")
-    .map((message) => {
-      const messageText = message.content
-        .map((part) => (part.type === "text" ? part.text : ""))
-        .join("");
-      const attachmentText =
-        "attachments" in message
-          ? (message.attachments ?? [])
-              .flatMap((attachment) =>
-                attachment.content
-                  .filter((part) => part.type === "text")
-                  .map((part) => part.text),
-              )
-              .join("\n")
-          : "";
-      return {
-        role: message.role,
-        content: [messageText, attachmentText].filter(Boolean).join("\n"),
-      };
-    });
+  sanitizeConversationMessages(
+    messages
+      .slice(-200)
+      .filter((message) => message.role !== "system")
+      .filter((message) => {
+        if (message.role !== "assistant") return true;
+        const status = (
+          message as unknown as {
+            status?: { type?: string };
+          }
+        ).status?.type;
+        return status !== "failed" && status !== "cancelled";
+      })
+      .flatMap((message) => {
+        const messageText = message.content
+          .map((part) => (part.type === "text" ? part.text : ""))
+          .join("")
+          .replace(/OBARITO Intelligence unavailable[^\n]*(?:\n|$)/gi, "")
+          .trim();
+        const attachmentText =
+          "attachments" in message
+            ? (message.attachments ?? [])
+                .flatMap((attachment) =>
+                  attachment.content
+                    .filter((part) => part.type === "text")
+                    .map((part) => part.text),
+                )
+                .join("\n")
+            : "";
+        if (
+          message.role === "assistant" &&
+          (!messageText || /^(?:error|failed|cancelled)$/i.test(messageText))
+        ) {
+          return [];
+        }
+        const content = [messageText, attachmentText]
+          .filter(Boolean)
+          .join("\n");
+        if (!content.trim()) return [];
+        return [{ role: message.role as "user" | "assistant", content }];
+      }),
+  );
 
 const obaritoAdapter: ChatModelAdapter = {
   async *run({ messages, abortSignal }) {
@@ -663,7 +685,7 @@ const FooterActions: FC = () => {
   };
   return (
     <>
-      <footer className="absolute bottom-1 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-full border border-[#ead8dd] bg-white/80 px-2 py-1 text-xs text-[#7d5260] shadow-sm sm:flex">
+      <footer className="absolute bottom-1 left-1/2 z-10 flex max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap justify-center gap-1 rounded-2xl border border-[#ead8dd] bg-white/90 px-2 py-1 text-xs text-[#7d5260] shadow-sm">
         {Object.keys(content).map((label) => (
           <button
             key={label}
@@ -1489,6 +1511,7 @@ export const Assistant = () => {
             )}
             <div className="min-w-0 flex-1 px-2 sm:px-4">
               <Thread assistantName={assistantName} />
+              <FooterActions />
             </div>
           </div>
         </main>

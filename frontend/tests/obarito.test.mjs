@@ -39,3 +39,19 @@ test("OBARITO result markers are decoded and raw markers are removed", async () 
     "Before\n\nSafe text",
   );
 });
+
+test("failed assistant turns and tulip history do not contaminate new arithmetic context", async () => {
+  const { sanitizeConversationMessages } =
+    await import("../lib/conversation-context.ts");
+  const messages = sanitizeConversationMessages([
+    { role: "user", content: "The code word is tulip." },
+    { role: "assistant", content: "Remembered tulip.", status: "completed" },
+    { role: "assistant", content: "", status: "failed" },
+    { role: "user", content: "What is 7 plus 5?" },
+  ]);
+  assert.deepEqual(messages, [
+    { role: "user", content: "The code word is tulip." },
+    { role: "assistant", content: "Remembered tulip." },
+    { role: "user", content: "What is 7 plus 5?" },
+  ]);
+});
