@@ -255,6 +255,347 @@ const VoiceControl: FC = () => {
   );
 };
 
+const LivingServicesPanel: FC<{
+  open: boolean;
+  tab: "Knowledge" | "Economy" | "Personal" | "Workspace";
+  accountName: string;
+  onClose: () => void;
+}> = ({ open, tab, accountName, onClose }) => {
+  const [activeTab, setActiveTab] = useState<typeof tab>(tab);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [data, setData] = useState<unknown>(null);
+  const [search, setSearch] = useState("");
+  const [searchResults, setSearchResults] = useState<unknown>(null);
+  const [contributionTitle, setContributionTitle] = useState("");
+  const [contributionText, setContributionText] = useState("");
+  const [publicationConsent, setPublicationConsent] = useState(false);
+  const [submission, setSubmission] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setError("");
+      try {
+        let path = "";
+        if (activeTab === "Economy") path = "/api/platform/economy";
+        if (activeTab === "Personal") path = "/api/platform/me";
+        if (activeTab === "Workspace")
+          path = "/api/platform/workspace/projects";
+        if (!path) {
+          setLoading(false);
+          return;
+        }
+        const response = await fetch(apiUrl(path));
+        const body = await response.json();
+        if (!cancelled) {
+          if (!response.ok) {
+            setError(
+              typeof body.code === "string"
+                ? body.code
+                : `Request failed (${response.status})`,
+            );
+          } else {
+            setData(body);
+          }
+        }
+      } catch {
+        if (!cancelled) setError("The service is unavailable.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeTab]);
+
+  if (!open) return null;
+
+  const runSearch = async () => {
+    if (!search.trim()) return;
+    setLoading(true);
+    setError("");
+    setSearchResults(null);
+    try {
+      const response = await fetch(apiUrl("/api/platform/search"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          query: search.trim(),
+          scope: "public",
+          languages: [navigator.language?.slice(0, 35) || "en"],
+          limit: 10,
+          cursor: null,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        setError(
+          typeof body.code === "string"
+            ? body.code
+            : `Search failed (${response.status})`,
+        );
+      } else {
+        setSearchResults(body);
+      }
+    } catch {
+      setError("Knowledge search is unavailable.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitContribution = async () => {
+    if (!publicationConsent) {
+      setSubmission("Publication consent is required.");
+      return;
+    }
+    if (!contributionTitle.trim() || !contributionText.trim()) {
+      setSubmission("Title and information are required.");
+      return;
+    }
+    setLoading(true);
+    setSubmission("");
+    try {
+      const entityResponse = await fetch(apiUrl("/api/knowledge/entities"), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": crypto.randomUUID(),
+        },
+        body: JSON.stringify({
+          kind: "service",
+          label: contributionTitle.trim(),
+          aliases: [],
+        }),
+      });
+      const entity = await entityResponse.json();
+      if (!entityResponse.ok) {
+        setSubmission(
+          typeof entity.code === "string"
+            ? entity.code
+            : "Knowledge publication is unavailable.",
+        );
+        return;
+      }
+      const entityId = typeof entity.id === "string" ? entity.id : undefined;
+      if (!entityId) {
+        setSubmission("The knowledge service returned an invalid response.");
+        return;
+      }
+      const etag = entityResponse.headers.get("etag") ?? '"1"';
+      const intakeResponse = await fetch(apiUrl("/api/knowledge/intake/text"), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": crypto.randomUUID(),
+          "if-match": etag,
+        },
+        body: JSON.stringify({
+          entityId,
+          language: navigator.language?.slice(0, 35) || "en",
+          predicate: "Contributed by the OBARITO account",
+          value: contributionText.trim(),
+          attribution: "Contributed through OBARITO",
+          rights: {
+            commercialize: false,
+            train: false,
+            publicAuthorized: true,
+          },
+        }),
+      });
+      const intake = await intakeResponse.json();
+      if (!intakeResponse.ok) {
+        setSubmission(
+          typeof intake.code === "string"
+            ? intake.code
+            : "Knowledge intake is unavailable.",
+        );
+        return;
+      }
+      setSubmission(
+        "Submission received. Public publication requires the existing review and approval workflow.",
+      );
+      setContributionText("");
+      setPublicationConsent(false);
+    } catch {
+      setSubmission("Knowledge submission is unavailable.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const tabs = ["Knowledge", "Economy", "Personal", "Workspace"] as const;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#35101d]/20 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${activeTab} services`}
+    >
+      <button
+        type="button"
+        className="absolute inset-0"
+        aria-label="Close services"
+        onClick={onClose}
+      />
+      <div className="relative flex max-h-[86dvh] w-full max-w-5xl overflow-hidden rounded-t-3xl border border-[#ead8dd] bg-white shadow-xl sm:h-[680px] sm:rounded-3xl">
+        <aside className="hidden w-52 border-r border-[#ead8dd] bg-[#fffafb] p-3 sm:block">
+          <p className="px-3 py-2 text-sm font-semibold text-[#5c1a2d]">
+            OBARITO Services
+          </p>
+          <nav className="mt-2 space-y-1" aria-label="OBARITO services">
+            {tabs.map((item) => (
+              <button
+                key={item}
+                type="button"
+                className={`w-full rounded-lg px-3 py-2 text-left text-sm ${
+                  activeTab === item
+                    ? "bg-[#f7edf0] font-semibold text-[#7d1f3b]"
+                    : "text-[#71545e] hover:bg-[#fff5f7]"
+                }`}
+                onClick={() => setActiveTab(item)}
+              >
+                {item}
+              </button>
+            ))}
+          </nav>
+        </aside>
+        <div className="min-w-0 flex-1 overflow-y-auto p-5 sm:p-7">
+          <div className="mb-5 flex items-center justify-between">
+            <h2 className="text-lg font-semibold text-[#3d1824]">
+              {activeTab}
+            </h2>
+            <button
+              type="button"
+              className="rounded-lg border border-[#ead8dd] px-3 py-1.5 text-sm"
+              onClick={onClose}
+            >
+              Close
+            </button>
+          </div>
+          {loading && (
+            <p className="text-sm text-[#8d6874]" role="status">
+              Loading…
+            </p>
+          )}
+          {error && (
+            <p className="rounded-xl border border-[#e7c1cb] bg-[#fff7f9] px-3 py-2 text-sm text-[#7d1f3b]">
+              {error}
+            </p>
+          )}
+          {activeTab === "Knowledge" && (
+            <div className="space-y-6">
+              <div>
+                <label className="mb-2 block text-sm font-medium">
+                  Search public knowledge
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void runSearch();
+                    }}
+                    className="min-w-0 flex-1 rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                    placeholder="Search in English or your language"
+                  />
+                  <button
+                    type="button"
+                    className="rounded-xl bg-[#7d1f3b] px-4 py-2 text-sm font-semibold text-white"
+                    onClick={() => void runSearch()}
+                  >
+                    Search
+                  </button>
+                </div>
+                {searchResults !== null && (
+                  <pre className="mt-3 max-h-64 overflow-auto rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3 text-xs whitespace-pre-wrap">
+                    {JSON.stringify(searchResults, null, 2)}
+                  </pre>
+                )}
+              </div>
+              <div className="border-t border-[#ead8dd] pt-5">
+                <h3 className="text-sm font-semibold">Contribute knowledge</h3>
+                {accountName.startsWith("Guest") && (
+                  <p className="mt-2 text-xs text-[#8d6874]">
+                    Sign-in is required for contributor attribution. You can
+                    still search public knowledge as a guest.
+                  </p>
+                )}
+                <div className="mt-3 grid gap-3">
+                  <input
+                    value={contributionTitle}
+                    onChange={(event) =>
+                      setContributionTitle(event.target.value)
+                    }
+                    className="rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                    placeholder="Knowledge title"
+                  />
+                  <textarea
+                    value={contributionText}
+                    onChange={(event) =>
+                      setContributionText(event.target.value)
+                    }
+                    className="min-h-32 resize-y rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                    placeholder="Information to submit"
+                  />
+                  <label className="flex items-start gap-2 text-sm text-[#71545e]">
+                    <input
+                      type="checkbox"
+                      checked={publicationConsent}
+                      onChange={(event) =>
+                        setPublicationConsent(event.target.checked)
+                      }
+                    />
+                    I consent to submission for public review and publication.
+                  </label>
+                  <button
+                    type="button"
+                    className="justify-self-start rounded-xl border border-[#d9adb9] px-3 py-2 text-sm font-semibold text-[#7d1f3b]"
+                    onClick={() => void submitContribution()}
+                  >
+                    Submit for review
+                  </button>
+                  {submission && (
+                    <p className="text-sm text-[#71545e]" role="status">
+                      {submission}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+          {activeTab === "Economy" && (
+            <div>
+              {data !== null ? (
+                <pre className="max-h-[520px] overflow-auto rounded-xl border border-[#ead8dd] bg-[#fffafb] p-4 text-sm whitespace-pre-wrap">
+                  {JSON.stringify(data, null, 2)}
+                </pre>
+              ) : (
+                <p className="text-sm text-[#71545e]">
+                  Economic records are available only from the authenticated
+                  Platform account.
+                </p>
+              )}
+            </div>
+          )}
+          {(activeTab === "Personal" || activeTab === "Workspace") && (
+            <pre className="max-h-[520px] overflow-auto rounded-xl border border-[#ead8dd] bg-[#fffafb] p-4 text-sm whitespace-pre-wrap">
+              {data === null
+                ? "No verified data was returned."
+                : JSON.stringify(data, null, 2)}
+            </pre>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const FooterActions: FC = () => {
   const [active, setActive] = useState<string | null>(null);
   const origin =
@@ -806,6 +1147,10 @@ export const Assistant = () => {
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [servicesOpen, setServicesOpen] = useState(false);
+  const [servicesTab, setServicesTab] = useState<
+    "Knowledge" | "Economy" | "Personal" | "Workspace"
+  >("Knowledge");
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [historySearch, setHistorySearch] = useState("");
   const [accountName, setAccountName] = useState("Guest");
@@ -894,6 +1239,16 @@ export const Assistant = () => {
               </div>
             </div>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="hidden rounded-full border border-[#d9adb9] bg-white/80 px-3 py-1.5 text-sm text-[#6f4350] sm:block"
+                onClick={() => {
+                  setServicesTab("Knowledge");
+                  setServicesOpen(true);
+                }}
+              >
+                Explore
+              </button>
               <VoiceControl />
               <button
                 type="button"
@@ -982,6 +1337,26 @@ export const Assistant = () => {
               }`}
             >
               <NewConversationButton />
+              <nav
+                className="mt-3 grid grid-cols-2 gap-1"
+                aria-label="OBARITO services"
+              >
+                {(
+                  ["Knowledge", "Economy", "Personal", "Workspace"] as const
+                ).map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="rounded-lg border border-[#ead8dd] px-2 py-2 text-xs text-[#71545e] hover:bg-[#fff5f7]"
+                    onClick={() => {
+                      setServicesTab(item);
+                      setServicesOpen(true);
+                    }}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </nav>
               <ConversationHistory
                 items={history}
                 search={historySearch}
@@ -1009,6 +1384,13 @@ export const Assistant = () => {
         accountName={accountName}
         onAssistantNameChange={changeAssistantName}
         onClose={() => setSettingsOpen(false)}
+      />
+      <LivingServicesPanel
+        key={servicesTab}
+        open={servicesOpen}
+        tab={servicesTab}
+        accountName={accountName}
+        onClose={() => setServicesOpen(false)}
       />
     </AssistantRuntimeProvider>
   );
