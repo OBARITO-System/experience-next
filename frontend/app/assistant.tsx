@@ -4,6 +4,7 @@ import {
   AssistantRuntimeProvider,
   type ChatModelAdapter,
   type ThreadMessage,
+  SimpleTextAttachmentAdapter,
   useAui,
   useLocalRuntime,
 } from "@assistant-ui/react";
@@ -19,12 +20,25 @@ const apiUrl = (path: string) => {
 const toMessages = (messages: readonly ThreadMessage[]) =>
   messages
     .filter((message) => message.role !== "system")
-    .map((message) => ({
-      role: message.role,
-      content: message.content
+    .map((message) => {
+      const messageText = message.content
         .map((part) => (part.type === "text" ? part.text : ""))
-        .join(""),
-    }));
+        .join("");
+      const attachmentText =
+        "attachments" in message
+          ? (message.attachments ?? [])
+              .flatMap((attachment) =>
+                attachment.content
+                  .filter((part) => part.type === "text")
+                  .map((part) => part.text),
+              )
+              .join("\n")
+          : "";
+      return {
+        role: message.role,
+        content: [messageText, attachmentText].filter(Boolean).join("\n"),
+      };
+    });
 
 const obaritoAdapter: ChatModelAdapter = {
   async *run({ messages, abortSignal }) {
@@ -247,7 +261,7 @@ const VoiceControl: FC = () => {
           : "border-[#d9adb9] bg-white/80 text-[#7d1f3b]"
       }`}
       aria-label={active ? "Stop voice input" : "Start voice input"}
-      title={status}
+      title={`${status} — browser speech fallback; LiveKit unavailable`}
       onClick={() => void toggle()}
     >
       <MicIcon className={`size-4 ${active ? "animate-pulse" : ""}`} />
@@ -721,6 +735,16 @@ const SettingsPanel: FC<{
       typeof window !== "undefined" &&
       window.localStorage.getItem("obarito-auto-playback") === "true",
   );
+  const [wakeEnabled, setWakeEnabled] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.localStorage.getItem("obarito-wake-enabled") === "true",
+  );
+  const [wakeName, setWakeName] = useState(() =>
+    typeof window === "undefined"
+      ? ""
+      : (window.localStorage.getItem("obarito-wake-name") ?? assistantName),
+  );
   useEffect(() => {
     document.documentElement.lang = language;
     document.documentElement.dir =
@@ -850,28 +874,81 @@ const SettingsPanel: FC<{
             </label>
           )}
           {section === "Voice" && (
-            <label className="flex items-center justify-between gap-4 rounded-xl border border-[#ead8dd] p-4">
-              <span>
-                <span className="block text-sm font-medium">
-                  Automatic playback
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[#ead8dd] p-4 text-sm text-[#71545e]">
+                <strong className="block text-[#3d1824]">
+                  LiveKit voice transport
+                </strong>
+                <p className="mt-1 text-xs text-[#8d6874]">
+                  Not connected in this preview. The reference repository does
+                  not expose a verified LiveKit transport contract. Manual
+                  browser speech remains an optional fallback only.
+                </p>
+              </div>
+              <label className="flex items-center justify-between gap-4 rounded-xl border border-[#ead8dd] p-4">
+                <span>
+                  <span className="block text-sm font-medium">
+                    Automatic playback
+                  </span>
+                  <span className="block text-xs text-[#8d6874]">
+                    Not operational until the voice service is connected.
+                  </span>
                 </span>
-                <span className="block text-xs text-[#8d6874]">
-                  Playback support is only enabled when the voice service is
-                  available.
+                <input
+                  type="checkbox"
+                  checked={autoPlayback}
+                  onChange={(event) => {
+                    setAutoPlayback(event.target.checked);
+                    window.localStorage.setItem(
+                      "obarito-auto-playback",
+                      String(event.target.checked),
+                    );
+                  }}
+                  disabled
+                />
+              </label>
+              <label className="block">
+                <span className="mb-2 block text-sm font-medium">
+                  Wake name preference
                 </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={autoPlayback}
-                onChange={(event) => {
-                  setAutoPlayback(event.target.checked);
-                  window.localStorage.setItem(
-                    "obarito-auto-playback",
-                    String(event.target.checked),
-                  );
-                }}
-              />
-            </label>
+                <input
+                  value={wakeName}
+                  onChange={(event) => setWakeName(event.target.value)}
+                  onBlur={() => {
+                    const name = wakeName.trim().slice(0, 32);
+                    setWakeName(name);
+                    if (name) {
+                      window.localStorage.setItem("obarito-wake-name", name);
+                    } else {
+                      window.localStorage.removeItem("obarito-wake-name");
+                    }
+                  }}
+                  className="w-full rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                  placeholder={assistantName || "OBARITO"}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-4 rounded-xl border border-[#ead8dd] p-4">
+                <span>
+                  <span className="block text-sm font-medium">
+                    Wake-name activation
+                  </span>
+                  <span className="block text-xs text-[#8d6874]">
+                    Preference only. Recognition is not operational.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={wakeEnabled}
+                  onChange={(event) => {
+                    setWakeEnabled(event.target.checked);
+                    window.localStorage.setItem(
+                      "obarito-wake-enabled",
+                      String(event.target.checked),
+                    );
+                  }}
+                />
+              </label>
+            </div>
           )}
           {section === "Privacy and Data" && (
             <div className="space-y-3 text-sm text-[#71545e]">
@@ -887,6 +964,8 @@ const SettingsPanel: FC<{
                   window.localStorage.removeItem("obarito-language");
                   window.localStorage.removeItem("obarito-appearance");
                   window.localStorage.removeItem("obarito-auto-playback");
+                  window.localStorage.removeItem("obarito-wake-enabled");
+                  window.localStorage.removeItem("obarito-wake-name");
                   onAssistantNameChange("");
                 }}
               >
@@ -1171,7 +1250,11 @@ const NewConversationButton: FC = () => {
 };
 
 export const Assistant = () => {
-  const runtime = useLocalRuntime(obaritoAdapter);
+  const runtime = useLocalRuntime(obaritoAdapter, {
+    adapters: {
+      attachments: new SimpleTextAttachmentAdapter(),
+    },
+  });
   const [presentation, setPresentation] = useState<Presentation>(() => {
     if (typeof window === "undefined") return "simple";
     const saved = window.localStorage.getItem("obarito-presentation");
