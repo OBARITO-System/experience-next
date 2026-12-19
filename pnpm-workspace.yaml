@@ -1,4 +1,5 @@
 packages:
+  - frontend
   - api-surface
   - evals
   - packages/*
