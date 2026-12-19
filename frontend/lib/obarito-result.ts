@@ -177,7 +177,51 @@ export function renderObaritoResult(result: ObaritoResult): string {
       ...rows.map((row) => `| ${row.map(escapeTableCell).join(" | ")} |`),
     ].join("\n");
   } else if (result.kind === "chart" && object(result.content)) {
-    body = `### Chart\n\`${JSON.stringify(result.content)}\``;
+    const data = Array.isArray(result.content.data)
+      ? result.content.data
+      : Array.isArray(result.content.series)
+        ? result.content.series
+        : [];
+    if (data.length > 0 && data.every(object)) {
+      const columns = [
+        ...new Set(
+          data.flatMap((item) => Object.keys(item as Record<string, unknown>)),
+        ),
+      ].slice(0, 20);
+      body = [
+        "### Chart",
+        `| ${columns.join(" | ")} |`,
+        `| ${columns.map(() => "---").join(" | ")} |`,
+        ...data
+          .slice(0, 100)
+          .map(
+            (item) =>
+              `| ${columns
+                .map((column) =>
+                  escapeTableCell((item as Record<string, unknown>)[column]),
+                )
+                .join(" | ")} |`,
+          ),
+      ].join("\n");
+    } else {
+      body = `### Chart\n${JSON.stringify(result.content)}`;
+    }
+  } else if (result.kind === "form" && object(result.content)) {
+    const fields = Array.isArray(result.content.fields)
+      ? result.content.fields
+      : [];
+    body =
+      fields
+        .filter(object)
+        .map(
+          (field) =>
+            `- ${escapeTableCell(field.label ?? field.name ?? "Field")}: ${
+              Array.isArray(field.options)
+                ? field.options.map(escapeTableCell).join(", ")
+                : "Response required"
+            }`,
+        )
+        .join("\n") || "Selection controls are available.";
   } else if (result.kind === "approval" || result.kind === "payment") {
     body =
       typeof result.content === "string"

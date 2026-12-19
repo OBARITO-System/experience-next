@@ -65,6 +65,139 @@ const experienceUrl = (path: string) => {
   }
 };
 
+const titleFrom = (messages: ChatMessage[]) => {
+  const text = [...messages]
+    .reverse()
+    .find((message) => message.role === "user")?.content;
+  if (!text) return "New conversation";
+  return text.trim().replace(/\s+/g, " ").slice(0, 80);
+};
+
+const decodeObaritoMarker = (content: string) => {
+  const match = content.match(/<!--OBARITO_RESULT:([A-Za-z0-9_-]+)-->/);
+  if (!match) return content;
+  try {
+    const padded = match[1]
+      .replace(/-/g, "+")
+      .replace(/_/g, "/")
+      .padEnd(Math.ceil(match[1].length / 4) * 4, "=");
+    const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+    const result = JSON.parse(new TextDecoder().decode(bytes)) as {
+      content?: unknown;
+      citations?: unknown;
+    };
+    const text =
+      typeof result.content === "string"
+        ? result.content
+        : JSON.stringify(result.content);
+    return content.replace(match[0], text);
+  } catch {
+    return content.replace(/<!--OBARITO_RESULT:[^>]*-->/g, "");
+  }
+};
+
+const visibleStreamText = (raw: string) => {
+  let text = "";
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) {
+      if (trimmed) text += `${line}\n`;
+      continue;
+    }
+    const data = trimmed.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    try {
+      const payload = JSON.parse(data) as {
+        choices?: Array<{
+          delta?: { content?: unknown };
+          message?: { content?: unknown };
+          text?: unknown;
+        }>;
+      };
+      const choice = payload.choices?.[0];
+      text +=
+        (typeof choice?.delta?.content === "string"
+          ? choice.delta.content
+          : "") ||
+        (typeof choice?.message?.content === "string"
+          ? choice.message.content
+          : "") ||
+        (typeof choice?.text === "string" ? choice.text : "");
+    } catch {
+      text += data;
+    }
+  }
+  return decodeObaritoMarker(text.trim());
+};
+
+const saveConversationMessage = async ({
+  request,
+  session,
+  conversationId,
+  message,
+  model,
+}: {
+  request: NextRequest;
+  session: string;
+  conversationId: string;
+  message: ChatMessage;
+  model: string;
+}) => {
+  const url = experienceUrl(
+    `/api/messages/${encodeURIComponent(conversationId)}`,
+  );
+  if (!url) return;
+  await fetch(url, {
+    method: "POST",
+    headers: {
+      accept: JSON_TYPE,
+      "content-type": JSON_TYPE,
+      cookie: `${SESSION_COOKIE}=${session}`,
+      origin: new URL(url).origin,
+    },
+    body: JSON.stringify({
+      conversationId,
+      messageId: crypto.randomUUID(),
+      parentMessageId: "00000000-0000-0000-0000-000000000000",
+      text: message.content,
+      sender: message.role === "user" ? "User" : "OBARITO",
+      isCreatedByUser: message.role === "user",
+      role: message.role,
+      endpoint: "OBARITO",
+      model,
+    }),
+    redirect: "error",
+    signal: request.signal,
+  }).catch(() => undefined);
+};
+
+const saveConversationTitle = async ({
+  request,
+  session,
+  conversationId,
+  title,
+}: {
+  request: NextRequest;
+  session: string;
+  conversationId: string;
+  title: string;
+}) => {
+  const url = experienceUrl("/api/convos/update");
+  if (!url) return;
+  await fetch(url, {
+    method: "POST",
+    headers: {
+      accept: JSON_TYPE,
+      "content-type": JSON_TYPE,
+      cookie: `${SESSION_COOKIE}=${session}`,
+      origin: new URL(url).origin,
+    },
+    body: JSON.stringify({ conversationId, title }),
+    redirect: "error",
+    signal: request.signal,
+  }).catch(() => undefined);
+};
+
 const refresh = async (request: NextRequest, existingSession?: string) => {
   const url = experienceUrl("/api/auth/refresh");
   if (!url) return { ok: false, code: "OBARITO_EXPERIENCE_NOT_CONFIGURED" };
@@ -170,6 +303,7 @@ export async function GET(request: NextRequest) {
     streaming: true,
     ready: Boolean(model),
     model: model ?? null,
+    user: sessionRefresh.user ?? null,
   });
   copySessionCookie(response, sessionRefresh.upstream);
   return response;
@@ -231,6 +365,29 @@ export async function POST(request: NextRequest) {
   const chatUrl = experienceUrl("/api/obarito/v1/chat/completions");
   if (!chatUrl) {
     return jsonError(503, "OBARITO_EXPERIENCE_NOT_CONFIGURED");
+  }
+  const conversationId =
+    typeof payload.conversationId === "string" &&
+    /^[A-Za-z0-9._:-]{1,128}$/.test(payload.conversationId)
+      ? payload.conversationId
+      : undefined;
+  const lastUser = [...payload.messages]
+    .reverse()
+    .find((message) => message.role === "user");
+  if (conversationId && lastUser) {
+    await saveConversationMessage({
+      request,
+      session: activeSession,
+      conversationId,
+      message: lastUser,
+      model,
+    });
+    await saveConversationTitle({
+      request,
+      session: activeSession,
+      conversationId,
+      title: titleFrom(payload.messages),
+    });
   }
 
   const chat = async () =>
@@ -302,7 +459,34 @@ export async function POST(request: NextRequest) {
     return jsonError(502, "INFERENCE_RESPONSE_INVALID");
   }
 
-  const response = new NextResponse(upstream.body, {
+  let rawStream = "";
+  const streamDecoder = new TextDecoder();
+  const persistedBody =
+    conversationId && lastUser
+      ? upstream.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              rawStream += streamDecoder.decode(chunk, { stream: true });
+              controller.enqueue(chunk);
+            },
+            async flush() {
+              rawStream += streamDecoder.decode();
+              await saveConversationMessage({
+                request,
+                session: activeSession,
+                conversationId,
+                message: {
+                  role: "assistant",
+                  content: visibleStreamText(rawStream),
+                },
+                model,
+              });
+            },
+          }),
+        )
+      : upstream.body;
+
+  const response = new NextResponse(persistedBody, {
     status: 200,
     headers: {
       "content-type":
