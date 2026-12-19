@@ -136,4 +136,11 @@
     @apply bg-background text-foreground;
     font-optical-sizing: auto;
   }
+
+  button,
+  [role="button"],
+  input,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
 }
