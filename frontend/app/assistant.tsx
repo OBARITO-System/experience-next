@@ -548,11 +548,36 @@ const LivingServicesPanel: FC<{
                     Search
                   </button>
                 </div>
-                {searchResults !== null && (
-                  <pre className="mt-3 max-h-64 overflow-auto rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3 text-xs whitespace-pre-wrap">
-                    {JSON.stringify(searchResults, null, 2)}
-                  </pre>
-                )}
+                {searchResults !== null &&
+                  (() => {
+                    const result = searchResults as {
+                      items?: unknown[];
+                    };
+                    const items = Array.isArray(result.items)
+                      ? result.items
+                      : [];
+                    if (items.length === 0) {
+                      return (
+                        <p className="mt-3 rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3 text-sm text-[#71545e]">
+                          No public knowledge matches were returned.
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="mt-3 space-y-2">
+                        {items.map((item, index) => (
+                          <div
+                            key={index}
+                            className="rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3"
+                          >
+                            <pre className="text-xs whitespace-pre-wrap">
+                              {JSON.stringify(item, null, 2)}
+                            </pre>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
               </div>
               <div className="border-t border-[#ead8dd] pt-5">
                 <h3 className="text-sm font-semibold">Contribute knowledge</h3>
@@ -608,9 +633,54 @@ const LivingServicesPanel: FC<{
           {activeTab === "Economy" && (
             <div>
               {data !== null ? (
-                <pre className="max-h-[520px] overflow-auto rounded-xl border border-[#ead8dd] bg-[#fffafb] p-4 text-sm whitespace-pre-wrap">
-                  {JSON.stringify(data, null, 2)}
-                </pre>
+                (() => {
+                  const economy = data as {
+                    columns?: unknown[];
+                    rows?: unknown[][];
+                  };
+                  if (
+                    Array.isArray(economy.columns) &&
+                    Array.isArray(economy.rows)
+                  ) {
+                    return (
+                      <div className="overflow-auto rounded-xl border border-[#ead8dd]">
+                        <table className="w-full border-collapse text-sm">
+                          <thead className="bg-[#fffafb]">
+                            <tr>
+                              {economy.columns.map((column, index) => (
+                                <th
+                                  key={index}
+                                  className="border-b border-[#ead8dd] px-3 py-2 text-left"
+                                >
+                                  {String(column)}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {economy.rows.map((row, rowIndex) => (
+                              <tr key={rowIndex}>
+                                {row.map((cell, cellIndex) => (
+                                  <td
+                                    key={cellIndex}
+                                    className="border-b border-[#f1e6e9] px-3 py-2"
+                                  >
+                                    {String(cell)}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  }
+                  return (
+                    <pre className="max-h-[520px] overflow-auto rounded-xl border border-[#ead8dd] bg-[#fffafb] p-4 text-sm whitespace-pre-wrap">
+                      {JSON.stringify(data, null, 2)}
+                    </pre>
+                  );
+                })()
               ) : (
                 <p className="text-sm text-[#71545e]">
                   Economic records are available only from the authenticated

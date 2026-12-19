@@ -174,7 +174,13 @@ const saveConversationMessage = async ({
     }),
     redirect: "error",
     signal: request.signal,
-  }).catch(() => undefined);
+  }).catch((error) => {
+    console.error(
+      "[OBARITO] conversation message persistence failed",
+      error instanceof Error ? error.name : "unknown",
+    );
+    return undefined;
+  });
   return Boolean(response?.ok);
 };
 
@@ -202,7 +208,13 @@ const saveConversationTitle = async ({
     body: JSON.stringify({ conversationId, title }),
     redirect: "error",
     signal: request.signal,
-  }).catch(() => undefined);
+  }).catch((error) => {
+    console.error(
+      "[OBARITO] conversation title persistence failed",
+      error instanceof Error ? error.name : "unknown",
+    );
+    return undefined;
+  });
   return Boolean(response?.ok);
 };
 
@@ -418,13 +430,18 @@ export async function POST(request: NextRequest) {
       messageId: userMessageId,
       parentMessageId: "00000000-0000-0000-0000-000000000000",
     });
-    await saveConversationTitle({
+    const titlePersisted = await saveConversationTitle({
       request,
       session: activeSession,
       conversationId,
       title: titleFrom(payload.messages),
     });
-    persistenceStatus = userPersisted ? "partial" : "failed";
+    persistenceStatus =
+      userPersisted && titlePersisted
+        ? "partial"
+        : userPersisted
+          ? "partial"
+          : "failed";
   }
 
   const chat = async (stream: boolean) =>

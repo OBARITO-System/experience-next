@@ -15,7 +15,37 @@ export async function GET(
       { status: 503 },
     );
   }
-  const session = request.cookies.get(SESSION_COOKIE)?.value;
+  let session = request.cookies.get(SESSION_COOKIE)?.value;
+  if (!session) {
+    const refresh = await fetch(new URL("/api/auth/refresh", EXPERIENCE_URL), {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+      },
+      body: "{}",
+      redirect: "error",
+      signal: request.signal,
+    });
+    if (!refresh.ok) {
+      return NextResponse.json(
+        { code: "PLATFORM_SESSION_REQUIRED" },
+        { status: 401 },
+      );
+    }
+    const setCookie =
+      typeof refresh.headers.getSetCookie === "function"
+        ? refresh.headers.getSetCookie()
+        : [refresh.headers.get("set-cookie")].filter(
+            (value): value is string => typeof value === "string",
+          );
+    for (const value of setCookie) {
+      const pair = value.split(";")[0]?.trim();
+      if (!pair?.startsWith(`${SESSION_COOKIE}=`)) continue;
+      const token = pair.slice(pair.indexOf("=") + 1);
+      if (/^[A-Za-z0-9._~-]{16,4096}$/.test(token)) session = token;
+    }
+  }
   if (!session) {
     return NextResponse.json(
       { code: "PLATFORM_SESSION_REQUIRED" },
@@ -41,8 +71,18 @@ export async function GET(
     },
   );
   const body = await upstream.text();
-  return new NextResponse(body, {
+  const response = new NextResponse(body, {
     status: upstream.status,
     headers: { "content-type": "application/json" },
   });
+  if (session) {
+    response.cookies.set(SESSION_COOKIE, session, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+    });
+  }
+  return response;
 }

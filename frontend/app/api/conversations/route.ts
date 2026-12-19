@@ -49,6 +49,17 @@ const proxyHeaders = (request: NextRequest, session: string) =>
     origin: new URL(EXPERIENCE_URL!).origin,
   });
 
+const setSessionCookie = (response: NextResponse, session: string) => {
+  response.cookies.set(SESSION_COOKIE, session, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
+  return response;
+};
+
 export async function GET(request: NextRequest) {
   if (!EXPERIENCE_URL) {
     return NextResponse.json(
@@ -84,10 +95,11 @@ export async function GET(request: NextRequest) {
     signal: request.signal,
   });
   const body = await upstream.text();
-  return new NextResponse(body, {
+  const response = new NextResponse(body, {
     status: upstream.status,
     headers: { "content-type": "application/json" },
   });
+  return setSessionCookie(response, session);
 }
 
 export async function POST(request: NextRequest) {
@@ -120,10 +132,11 @@ export async function POST(request: NextRequest) {
     signal: request.signal,
   });
   const body = await upstream.text();
-  return new NextResponse(body, {
+  const response = new NextResponse(body, {
     status: upstream.status,
     headers: { "content-type": "application/json" },
   });
+  return setSessionCookie(response, session);
 }
 
 export async function DELETE(request: NextRequest) {
@@ -156,8 +169,9 @@ export async function DELETE(request: NextRequest) {
     signal: request.signal,
   });
   const body = await upstream.text();
-  return new NextResponse(body, {
+  const response = new NextResponse(body, {
     status: upstream.status,
     headers: { "content-type": "application/json" },
   });
+  return setSessionCookie(response, session);
 }
