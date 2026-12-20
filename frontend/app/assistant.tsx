@@ -1012,6 +1012,18 @@ const FooterActions: FC<{
         >
           {presentation === "simple" ? "Expand" : "Simple"}
         </button>
+        <button
+          type="button"
+          className="rounded-full border border-[#d9adb9] px-2 py-1 font-semibold text-[#7d1f3b]"
+          onClick={() => {
+            const control = document.querySelector<HTMLButtonElement>(
+              '[aria-label="Start voice input"], [aria-label="Stop voice input"]',
+            );
+            control?.click();
+          }}
+        >
+          Voice
+        </button>
       </footer>
       {active && (
         <div
