@@ -12,7 +12,7 @@ import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { formatObaritoContent } from "@/lib/obarito-result";
 import { sanitizeConversationMessages } from "@/lib/conversation-context";
 import { useEffect, useState, type FC } from "react";
-import { MicIcon, PlusIcon, PanelLeftIcon } from "lucide-react";
+import { MicIcon, PlusIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
 
 const apiUrl = (path: string) => {
   return `/preview-next${path}`;
@@ -526,7 +526,7 @@ const LivingServicesPanel: FC<{
           )}
           {activeTab === "Knowledge" && (
             <div className="space-y-6">
-              <div>
+              <div className="hidden sm:block">
                 <label className="mb-2 block text-sm font-medium">
                   Search public knowledge
                 </label>
@@ -702,7 +702,10 @@ const LivingServicesPanel: FC<{
   );
 };
 
-const FooterActions: FC = () => {
+const FooterActions: FC<{
+  presentation: Presentation;
+  onPresentationChange: (value: Presentation) => void;
+}> = ({ presentation, onPresentationChange }) => {
   const [active, setActive] = useState<string | null>(null);
   const origin =
     typeof window === "undefined"
@@ -766,6 +769,17 @@ const FooterActions: FC = () => {
             {label}
           </button>
         ))}
+        <button
+          type="button"
+          className="rounded-full border border-[#d9adb9] px-2 py-1 font-semibold text-[#7d1f3b]"
+          onClick={() =>
+            onPresentationChange(
+              presentation === "simple" ? "conversation" : "simple",
+            )
+          }
+        >
+          {presentation === "simple" ? "Expand" : "Simple"}
+        </button>
       </footer>
       {active && (
         <div
@@ -1293,13 +1307,13 @@ const PresentationSwitch: FC<{
   onChange: (value: Presentation) => void;
 }> = ({ value, onChange }) => (
   <div
-    className="flex rounded-full border border-[#d9adb9] bg-white/80 p-1 shadow-sm"
+    className="flex rounded-full border border-[#d9adb9] bg-white/80 p-0.5 shadow-sm sm:p-1"
     role="group"
     aria-label="Chat presentation"
   >
     <button
       type="button"
-      className={`rounded-full px-3 py-1.5 text-sm font-medium transition-colors ${
+      className={`hidden rounded-full px-2 py-1.5 text-sm font-medium transition-colors sm:block sm:px-3 ${
         value === "simple"
           ? "bg-[#7d1f3b] text-white"
           : "text-[#6f4350] hover:text-[#7d1f3b]"
@@ -1307,11 +1321,11 @@ const PresentationSwitch: FC<{
       aria-pressed={value === "simple"}
       onClick={() => onChange("simple")}
     >
-      Simple
+      <span className="sm:inline">Simple</span>
     </button>
     <button
       type="button"
-      className={`rounded-full px-3 py-1.5 text-sm font-medium transition-colors ${
+      className={`rounded-full px-1 py-1.5 text-xs font-medium transition-colors sm:px-3 sm:text-sm ${
         value === "conversation"
           ? "bg-[#7d1f3b] text-white"
           : "text-[#6f4350] hover:text-[#7d1f3b]"
@@ -1319,7 +1333,17 @@ const PresentationSwitch: FC<{
       aria-pressed={value === "conversation"}
       onClick={() => onChange("conversation")}
     >
-      Conversation
+      {value === "simple" ? (
+        <>
+          <span className="hidden sm:inline">Conversation</span>
+          <span className="sm:hidden">Expand</span>
+        </>
+      ) : (
+        <>
+          <span className="hidden sm:inline">Conversation</span>
+          <span className="sm:hidden">Simple</span>
+        </>
+      )}
     </button>
   </div>
 );
@@ -1438,14 +1462,14 @@ export const Assistant = () => {
                 alt="OBARITO"
                 className="size-9 object-contain"
               />
-              <div>
+              <div className="hidden sm:block">
                 <p className="text-sm font-semibold tracking-[0.16em] text-[#5c1a2d]">
                   OBARITO
                 </p>
                 <p className="text-xs text-[#9a6574]">Intelligence</p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 sm:gap-2">
               <button
                 type="button"
                 className="hidden rounded-full border border-[#d9adb9] bg-white/80 px-3 py-1.5 text-sm text-[#6f4350] sm:block"
@@ -1459,12 +1483,12 @@ export const Assistant = () => {
               <VoiceControl />
               <button
                 type="button"
-                className="flex size-9 items-center justify-center rounded-full border border-[#d9adb9] bg-white/80 text-xs font-semibold text-[#7d1f3b]"
+                className="hidden size-9 items-center justify-center rounded-full border border-[#d9adb9] bg-white/80 text-xs font-semibold text-[#7d1f3b] sm:flex"
                 aria-label="Assistant settings"
                 title="Assistant settings"
                 onClick={() => setSettingsOpen(true)}
               >
-                Settings
+                <SettingsIcon className="size-4" aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -1481,7 +1505,10 @@ export const Assistant = () => {
           </header>
           <div className="relative h-[calc(100dvh-4rem)] px-3 pb-3 sm:px-6 sm:pb-6">
             <Thread assistantName={assistantName} />
-            <FooterActions />
+            <FooterActions
+              presentation={presentation}
+              onPresentationChange={changePresentation}
+            />
           </div>
         </main>
       ) : (
@@ -1496,7 +1523,7 @@ export const Assistant = () => {
                 title="Assistant settings"
                 onClick={() => setSettingsOpen(true)}
               >
-                Set
+                <SettingsIcon className="size-4" aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -1581,7 +1608,10 @@ export const Assistant = () => {
             )}
             <div className="min-w-0 flex-1 px-2 sm:px-4">
               <Thread assistantName={assistantName} />
-              <FooterActions />
+              <FooterActions
+                presentation={presentation}
+                onPresentationChange={changePresentation}
+              />
             </div>
           </div>
         </main>

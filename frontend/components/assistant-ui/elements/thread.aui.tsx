@@ -164,7 +164,7 @@ const ThreadWelcome: FC<{ assistantName?: string }> = ({ assistantName }) => {
   });
   return (
     <div className="aui-thread-welcome-root mb-6 flex flex-col px-2">
-      <p className="aui-thread-welcome-message-inner fade-in slide-in-from-bottom-1 animate-in fill-mode-both text-2xl font-medium tracking-tight duration-200 motion-reduce:animate-none">
+      <p className="aui-thread-welcome-message-inner fade-in slide-in-from-bottom-1 animate-in fill-mode-both text-xl font-medium tracking-tight duration-200 motion-reduce:animate-none sm:text-2xl">
         {assistantWelcome(identity)}
       </p>
     </div>
