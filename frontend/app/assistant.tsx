@@ -62,6 +62,79 @@ const toMessages = (messages: readonly ThreadMessage[]) =>
       }),
   );
 
+const formatKnowledgeResults = (body: unknown) => {
+  const record = body as {
+    items?: Array<Record<string, unknown>>;
+  };
+  const items = Array.isArray(record.items) ? record.items : [];
+  if (items.length === 0) {
+    return "No public knowledge matches were returned.";
+  }
+  return [
+    "### Public knowledge",
+    ...items.slice(0, 10).map((item, index) => {
+      const title =
+        typeof item.title === "string"
+          ? item.title
+          : typeof item.label === "string"
+            ? item.label
+            : `Result ${index + 1}`;
+      const snippet =
+        typeof item.snippet === "string"
+          ? item.snippet
+          : typeof item.summary === "string"
+            ? item.summary
+            : "";
+      const source =
+        typeof item.sourceId === "string" ? `Source: ${item.sourceId}` : "";
+      return `- **${title}**${snippet ? ` — ${snippet}` : ""}${source ? `\n  ${source}` : ""}`;
+    }),
+  ].join("\n");
+};
+
+const formatEconomy = (body: unknown) => {
+  const record = body as { columns?: unknown[]; rows?: unknown[][] };
+  if (!Array.isArray(record.columns) || !Array.isArray(record.rows)) {
+    return "Knowledge Economy data is currently unavailable.";
+  }
+  if (record.rows.length === 0) {
+    return "### Knowledge Economy\nNo verified utilization or allocations are available yet.";
+  }
+  const columns = record.columns.map(String);
+  const rows = record.rows.map((row) => row.map(String));
+  return [
+    "### Knowledge Economy",
+    `| ${columns.join(" | ")} |`,
+    `| ${columns.map(() => "---").join(" | ")} |`,
+    ...rows.map((row) => `| ${row.join(" | ")} |`),
+  ].join("\n");
+};
+
+const formatWorkspace = (body: unknown) => {
+  const record = body as { items?: unknown[]; projects?: unknown[] };
+  const items = Array.isArray(record.items)
+    ? record.items
+    : Array.isArray(record.projects)
+      ? record.projects
+      : [];
+  if (items.length === 0) {
+    return "No private workspace records are available for this account.";
+  }
+  return [
+    "### Workspace",
+    ...items.slice(0, 20).map((item, index) => {
+      const project = item as Record<string, unknown>;
+      const name =
+        typeof project.name === "string"
+          ? project.name
+          : typeof project.title === "string"
+            ? project.title
+            : `Workspace ${index + 1}`;
+      return `- ${name}`;
+    }),
+  ].join("\n");
+};
+
 const obaritoAdapter: ChatModelAdapter = {
   async *run({ messages, abortSignal }) {
     const conversationId =
@@ -87,6 +160,165 @@ const obaritoAdapter: ChatModelAdapter = {
           detail: nextName,
         }),
       );
+    }
+    if (
+      /^(?:find|search|discover)\b.*\b(?:knowledge|information|sources?)\b/i.test(
+        recentText,
+      )
+    ) {
+      const query = recentText
+        .replace(/^(?:please\s+)?(?:find|search|discover)\b/i, "")
+        .replace(
+          /^(?:for|about|the)?\s*(?:knowledge|information|sources?)\s*/i,
+          "",
+        )
+        .trim();
+      try {
+        const result = await fetch(apiUrl("/api/platform/search"), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            query: query || recentText,
+            scope: "public",
+            languages: [navigator.language || "en"],
+            limit: 10,
+            cursor: null,
+          }),
+        });
+        const body = await result.json();
+        yield {
+          content: [
+            {
+              type: "text",
+              text: result.ok
+                ? formatKnowledgeResults(body)
+                : "Public knowledge is unavailable. No private information was used.",
+            },
+          ],
+        };
+        return;
+      } catch {
+        yield {
+          content: [
+            {
+              type: "text",
+              text: "Public knowledge is unavailable right now.",
+            },
+          ],
+        };
+        return;
+      }
+    }
+    if (
+      /\b(?:knowledge economy|my earnings|eligible balance|contributions? used|how is my knowledge being used)\b/i.test(
+        recentText,
+      )
+    ) {
+      try {
+        const result = await fetch(apiUrl("/api/platform/economy"));
+        const body = await result.json();
+        yield {
+          content: [
+            {
+              type: "text",
+              text: result.ok
+                ? formatEconomy(body)
+                : "Knowledge Economy information requires an authenticated account or is unavailable.",
+            },
+          ],
+        };
+        return;
+      } catch {
+        yield {
+          content: [
+            {
+              type: "text",
+              text: "Knowledge Economy information is unavailable.",
+            },
+          ],
+        };
+        return;
+      }
+    }
+    if (
+      /\b(?:show (?:my )?(?:saved context|memory|memories|preferences|workspace)|what do you remember|create a private workspace)\b/i.test(
+        recentText,
+      )
+    ) {
+      const workspaceRequest = /\bworkspace\b/i.test(recentText);
+      try {
+        const result = await fetch(
+          apiUrl(
+            workspaceRequest
+              ? "/api/platform/workspace/projects"
+              : "/api/platform/me",
+          ),
+        );
+        const body = await result.json();
+        yield {
+          content: [
+            {
+              type: "text",
+              text: result.ok
+                ? workspaceRequest
+                  ? formatWorkspace(body)
+                  : "### Personal Intelligence\nVerified account and personal context information is available in Settings."
+                : "This personal information requires an authenticated account.",
+            },
+          ],
+        };
+        return;
+      } catch {
+        yield {
+          content: [
+            {
+              type: "text",
+              text: "Personal context is unavailable right now.",
+            },
+          ],
+        };
+        return;
+      }
+    }
+    if (
+      /^(?:i want to contribute|contribute this|publish this)\b/i.test(
+        recentText,
+      )
+    ) {
+      yield {
+        content: [
+          {
+            type: "text",
+            text: "### Review contribution\nNo private memory or conversation has been published. Paste or attach the specific information you want to contribute. Public submission requires your review and explicit consent.",
+          },
+        ],
+      };
+      return;
+    }
+    const languageMatch = recentText.match(
+      /\b(?:speak|respond|answer)\s+(?:to\s+me\s+)?in\s+(bengali|english|spanish|french|arabic)\b/i,
+    );
+    if (languageMatch) {
+      const languageMap: Record<string, string> = {
+        bengali: "bn",
+        english: "en",
+        spanish: "es",
+        french: "fr",
+        arabic: "ar",
+      };
+      const language = languageMap[languageMatch[1].toLowerCase()];
+      window.localStorage.setItem("obarito-language", language);
+      document.documentElement.lang = language;
+      document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
+      yield {
+        content: [
+          {
+            type: "text",
+            text: `Interface language preference set to ${languageMatch[1]}.`,
+          },
+        ],
+      };
+      return;
     }
     const assistantName =
       window.localStorage.getItem("obarito-assistant-name")?.trim() ?? "";
@@ -1302,52 +1534,6 @@ const ConversationHistory: FC<{
   );
 };
 
-const PresentationSwitch: FC<{
-  value: Presentation;
-  onChange: (value: Presentation) => void;
-}> = ({ value, onChange }) => (
-  <div
-    className="flex rounded-full border border-[#d9adb9] bg-white/80 p-0.5 shadow-sm sm:p-1"
-    role="group"
-    aria-label="Chat presentation"
-  >
-    <button
-      type="button"
-      className={`hidden rounded-full px-2 py-1.5 text-sm font-medium transition-colors sm:block sm:px-3 ${
-        value === "simple"
-          ? "bg-[#7d1f3b] text-white"
-          : "text-[#6f4350] hover:text-[#7d1f3b]"
-      }`}
-      aria-pressed={value === "simple"}
-      onClick={() => onChange("simple")}
-    >
-      <span className="sm:inline">Simple</span>
-    </button>
-    <button
-      type="button"
-      className={`rounded-full px-1 py-1.5 text-xs font-medium transition-colors sm:px-3 sm:text-sm ${
-        value === "conversation"
-          ? "bg-[#7d1f3b] text-white"
-          : "text-[#6f4350] hover:text-[#7d1f3b]"
-      }`}
-      aria-pressed={value === "conversation"}
-      onClick={() => onChange("conversation")}
-    >
-      {value === "simple" ? (
-        <>
-          <span className="hidden sm:inline">Conversation</span>
-          <span className="sm:hidden">Expand</span>
-        </>
-      ) : (
-        <>
-          <span className="hidden sm:inline">Conversation</span>
-          <span className="sm:hidden">Simple</span>
-        </>
-      )}
-    </button>
-  </div>
-);
-
 const NewConversationButton: FC = () => {
   const aui = useAui();
   return (
@@ -1462,12 +1648,6 @@ export const Assistant = () => {
                 alt="OBARITO"
                 className="size-9 object-contain"
               />
-              <div className="hidden sm:block">
-                <p className="text-sm font-semibold tracking-[0.16em] text-[#5c1a2d]">
-                  OBARITO
-                </p>
-                <p className="text-xs text-[#9a6574]">Intelligence</p>
-              </div>
             </div>
             <div className="flex items-center gap-1 sm:gap-2">
               <button
@@ -1497,10 +1677,6 @@ export const Assistant = () => {
               >
                 {accountName}
               </button>
-              <PresentationSwitch
-                value={presentation}
-                onChange={changePresentation}
-              />
             </div>
           </header>
           <div className="relative h-[calc(100dvh-4rem)] px-3 pb-3 sm:px-6 sm:pb-6">
@@ -1558,10 +1734,6 @@ export const Assistant = () => {
               >
                 {accountName}
               </button>
-              <PresentationSwitch
-                value={presentation}
-                onChange={changePresentation}
-              />
             </div>
           </header>
           <div className="relative flex h-[calc(100dvh-4rem)]">

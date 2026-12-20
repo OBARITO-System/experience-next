@@ -510,13 +510,35 @@ export async function POST(request: NextRequest) {
     if (
       code === "INFERENCE_RECOVERY_FAILED" ||
       code === "INVALID_INFERENCE_REQUEST" ||
-      upstream.status === 400
+      upstream.status === 400 ||
+      upstream.status === 500
     ) {
       try {
         upstream = await chat(false);
       } catch {
         return jsonError(503, "INFERENCE_UNAVAILABLE");
       }
+      if (!upstream.ok) {
+        const fallbackDetail = await upstream.text();
+        let fallbackCode = "INFERENCE_UNAVAILABLE";
+        try {
+          const fallbackBody = JSON.parse(fallbackDetail) as {
+            code?: string;
+            error?: { code?: string };
+          };
+          fallbackCode =
+            fallbackBody.error?.code ?? fallbackBody.code ?? fallbackCode;
+        } catch {}
+        return jsonError(
+          upstream.status,
+          fallbackCode,
+          fallbackDetail.slice(0, 500),
+        );
+      }
+    } else {
+      let originalCode = "INFERENCE_UNAVAILABLE";
+      originalCode = code || originalCode;
+      return jsonError(upstream.status, originalCode, detail.slice(0, 500));
     }
   }
 
