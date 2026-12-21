@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 test("Golf is the assistant name, not the user's name", async () => {
@@ -79,4 +80,20 @@ test("502 INFERENCE_FAILED falls back while unrelated 502 errors do not", async 
     fallbackCalls += 1;
   }
   assert.equal(fallbackCalls, 0);
+});
+
+test("Experience-next uses root paths with preview compatibility redirects", async () => {
+  const [nextConfig, assistant] = await Promise.all([
+    readFile(new URL("../next.config.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/assistant.tsx", import.meta.url), "utf8"),
+  ]);
+
+  assert.doesNotMatch(nextConfig, /\bbasePath\s*:/);
+  assert.match(nextConfig, /source:\s*"\/preview-next"/);
+  assert.match(nextConfig, /destination:\s*"\/"/);
+  assert.doesNotMatch(assistant, /`\/preview-next\$\{path\}`/);
+  assert.match(
+    assistant,
+    /const apiUrl = \(path: string\) => \{\s*return path;\s*\}/,
+  );
 });

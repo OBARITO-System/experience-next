@@ -95,6 +95,13 @@ const proxy = async (
   if (etag) response.headers.set("etag", etag);
   const location = upstream.headers.get("location");
   if (location) response.headers.set("location", location);
+  response.cookies.set(SESSION_COOKIE, session, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
   return response;
 };
 

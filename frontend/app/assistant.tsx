@@ -15,7 +15,7 @@ import { useEffect, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
 
 const apiUrl = (path: string) => {
-  return `/preview-next${path}`;
+  return path;
 };
 
 const toMessages = (messages: readonly ThreadMessage[]) =>
@@ -985,7 +985,7 @@ const FooterActions: FC<{
     },
     "What's New": {
       title: "What's New",
-      body: "Released: independent Next.js preview, two shared presentations, guest/model contract, real session routing and settings.\n\nExperimental: browser voice fallback and structured result rendering.\n\nPlanned: LiveKit voice, wake-word enrollment, Knowledge economy actions and expanded account workflows.",
+      body: "Released: Experience-next is now the primary interface at /, with guest access, real text chat, session routing, Knowledge, Economy, voice controls and account settings.\n\nCompatibility: legacy /preview-next links continue to redirect to their root equivalents.\n\nExperimental: browser voice fallback and structured result rendering.\n\nPlanned: LiveKit voice, wake-word enrollment and expanded account workflows.",
     },
   };
   return (
@@ -1334,13 +1334,13 @@ const SettingsPanel: FC<{
               </p>
               <div className="flex gap-2">
                 <a
-                  href={`${window.location.origin}/login`}
+                  href="/login"
                   className="rounded-xl bg-[#7d1f3b] px-3 py-2 text-sm font-semibold text-white"
                 >
                   Sign in
                 </a>
                 <a
-                  href={`${window.location.origin}/login?mode=create`}
+                  href="/login?mode=create"
                   className="rounded-xl border border-[#d9adb9] px-3 py-2 text-sm text-[#71545e]"
                 >
                   Sign up
@@ -1360,7 +1360,7 @@ const SettingsPanel: FC<{
                   </button>
                 )}
                 <a
-                  href={`${window.location.origin}/c/new`}
+                  href="/c/new"
                   className="rounded-xl border border-[#d9adb9] px-3 py-2 text-sm text-[#71545e]"
                 >
                   Account

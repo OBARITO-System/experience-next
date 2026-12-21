@@ -27,9 +27,11 @@ Set `OBARITO_MODEL_ID` only as an optional fallback; `/api/models` is the
 authoritative model catalog. The server forwards the `obarito_session`
 cookie and never accepts client identity headers or shared privileged credentials.
 
-The browser calls only `/api/chat`. The Next.js route forwards conversation
-messages and guest/session identifiers, accepts streamed text or SSE responses,
-and supports cancellation through the assistant runtime.
+The browser calls root-relative `/api/*` routes. The Next.js routes forward
+conversation messages, platform, knowledge, and guest/session identifiers,
+accept streamed text or SSE responses, and support cancellation through the
+assistant runtime. Legacy `/preview-next/*` URLs redirect to the corresponding
+root-relative route for rollback compatibility.
 
 ## Key files
 
