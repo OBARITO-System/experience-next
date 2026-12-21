@@ -55,3 +55,28 @@ test("failed assistant turns and tulip history do not contaminate new arithmetic
     { role: "user", content: "What is 7 plus 5?" },
   ]);
 });
+
+test("502 INFERENCE_FAILED falls back while unrelated 502 errors do not", async () => {
+  const { shouldFallbackToNonStreaming } =
+    await import("../lib/chat-fallback.ts");
+
+  let fallbackCalls = 0;
+  const streamAttempt = async () => {
+    return { status: 502, code: "INFERENCE_FAILED" };
+  };
+  const initial = await streamAttempt();
+  if (shouldFallbackToNonStreaming(initial.status, initial.code)) {
+    fallbackCalls += 1;
+  }
+  assert.equal(fallbackCalls, 1);
+
+  fallbackCalls = 0;
+  const unrelated = await (async () => ({
+    status: 502,
+    code: "UPSTREAM_TIMEOUT",
+  }))();
+  if (shouldFallbackToNonStreaming(unrelated.status, unrelated.code)) {
+    fallbackCalls += 1;
+  }
+  assert.equal(fallbackCalls, 0);
+});

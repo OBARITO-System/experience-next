@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sanitizeConversationMessages } from "../../../lib/conversation-context";
+import { shouldFallbackToNonStreaming } from "../../../lib/chat-fallback";
 
 export const runtime = "nodejs";
 
@@ -507,12 +508,7 @@ export async function POST(request: NextRequest) {
       };
       code = body.error?.code ?? body.code ?? "";
     } catch {}
-    if (
-      code === "INFERENCE_RECOVERY_FAILED" ||
-      code === "INVALID_INFERENCE_REQUEST" ||
-      upstream.status === 400 ||
-      upstream.status === 500
-    ) {
+    if (shouldFallbackToNonStreaming(upstream.status, code)) {
       try {
         upstream = await chat(false);
       } catch {
