@@ -3,15 +3,29 @@
 import {
   AssistantRuntimeProvider,
   type ChatModelAdapter,
+  type RemoteThreadListAdapter,
+  type ThreadHistoryAdapter,
   type ThreadMessage,
   SimpleTextAttachmentAdapter,
   useAui,
+  useAuiState,
   useLocalRuntime,
+  useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
-import { formatObaritoContent } from "@/lib/obarito-result";
+import {
+  conversationIdentityScope,
+  conversationStoreKey,
+  createConversationChatPayload,
+  fetchConversationHistory,
+  readConversationIdentity,
+  readConversationSummaries,
+  readConversationStream,
+  type ConversationIdentityScope,
+  type ConversationSummary,
+} from "@/lib/conversation-engine";
 import { sanitizeConversationMessages } from "@/lib/conversation-context";
-import { useEffect, useState, type FC } from "react";
+import { useEffect, useMemo, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
 
 const apiUrl = (path: string) => {
@@ -136,12 +150,7 @@ const formatWorkspace = (body: unknown) => {
 };
 
 const obaritoAdapter: ChatModelAdapter = {
-  async *run({ messages, abortSignal }) {
-    const conversationId =
-      window.sessionStorage.getItem("obarito-conversation-id") ??
-      crypto.randomUUID();
-    window.sessionStorage.setItem("obarito-conversation-id", conversationId);
-
+  async *run({ messages, abortSignal, unstable_threadId: conversationId }) {
     const recentUser = messages
       .filter((message) => message.role === "user")
       .at(-1);
@@ -323,7 +332,7 @@ const obaritoAdapter: ChatModelAdapter = {
     const assistantName =
       window.localStorage.getItem("obarito-assistant-name")?.trim() ?? "";
     const identityMessage = {
-      role: "system",
+      role: "system" as const,
       content: `OBARITO is the platform name. ${
         assistantName
           ? `Your personal assistant name is ${assistantName}.`
@@ -333,11 +342,13 @@ const obaritoAdapter: ChatModelAdapter = {
     const response = await fetch(apiUrl("/api/chat"), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        messages: [identityMessage, ...toMessages(messages)],
-        conversationId,
-        guest: true,
-      }),
+      body: JSON.stringify(
+        createConversationChatPayload(
+          [identityMessage, ...toMessages(messages)],
+          conversationId,
+          recentUser?.id,
+        ),
+      ),
       signal: abortSignal,
     });
     if (!response.ok || !response.body) {
@@ -364,59 +375,124 @@ const obaritoAdapter: ChatModelAdapter = {
       throw new Error(`OBARITO Intelligence unavailable.${detail}`);
     }
 
-    const reader = response.body
-      .pipeThrough(new TextDecoderStream())
-      .getReader();
-    let raw = "";
-    let text = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (!done) raw += value;
-      const lines = raw.split(/\r?\n/);
-      raw = lines.pop() ?? "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith("data:")) {
-          const data = trimmed.slice(5).trim();
-          if (!data || data === "[DONE]") continue;
-          try {
-            const payload = JSON.parse(data) as {
-              choices?: Array<{
-                delta?: { content?: unknown };
-                message?: { content?: unknown };
-                text?: unknown;
-              }>;
-            };
-            const choice = payload.choices?.[0];
-            const delta =
-              (typeof choice?.delta?.content === "string"
-                ? choice.delta.content
-                : "") ||
-              (typeof choice?.message?.content === "string"
-                ? choice.message.content
-                : "") ||
-              (typeof choice?.text === "string" ? choice.text : "");
-            text += delta;
-          } catch {}
-        } else if (trimmed) {
-          text += `${line}\n`;
-        }
-      }
-      yield {
-        content: [{ type: "text", text: formatObaritoContent(text) }],
-      };
-      if (done) {
-        if (raw) {
-          text += raw;
-          yield {
-            content: [{ type: "text", text: formatObaritoContent(text) }],
-          };
-        }
-        return;
-      }
+    for await (const content of readConversationStream(
+      response.body,
+      abortSignal,
+    )) {
+      yield { content };
     }
   },
 };
+
+const useObaritoThreadRuntime = () =>
+  useLocalRuntime(obaritoAdapter, {
+    adapters: {
+      attachments: new SimpleTextAttachmentAdapter(),
+    },
+  });
+
+const conversationApi = async <T,>(
+  path: string,
+  init?: RequestInit,
+): Promise<T> => {
+  const response = await fetch(apiUrl(path), {
+    ...init,
+    headers: { "content-type": "application/json", ...init?.headers },
+  });
+  if (!response.ok) {
+    throw new Error(`${init?.method ?? "GET"} ${path}: ${response.status}`);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+};
+
+const useConversationHistory = () => {
+  const aui = useAui();
+  const history = useMemo<ThreadHistoryAdapter>(
+    () => ({
+      async load() {
+        const { remoteId } = aui.threadListItem.getState();
+        if (!remoteId) return { messages: [] };
+        const messages = await fetchConversationHistory(remoteId, (path) =>
+          conversationApi(path),
+        );
+        return {
+          messages,
+          headId: messages.at(-1)?.message.id ?? null,
+        };
+      },
+      async append() {
+        // The chat endpoint persists server messages and owns retry semantics.
+      },
+      async update() {
+        // The chat endpoint updates the canonical server message idempotently.
+      },
+    }),
+    [aui],
+  );
+  return useMemo(() => ({ history }), [history]);
+};
+
+const createConversationThreadListAdapter = (
+  scope: ConversationIdentityScope,
+): RemoteThreadListAdapter => ({
+  storeKey: conversationStoreKey(scope),
+  async list() {
+    const body = await conversationApi<unknown>("/api/conversations");
+    return {
+      threads: readConversationSummaries(body).map((item) => ({
+        remoteId: item.conversationId,
+        status: "regular",
+        title: item.title,
+      })),
+    };
+  },
+  async initialize() {
+    const body = await conversationApi<unknown>("/api/conversations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "New conversation" }),
+    });
+    const remoteId = readConversationIdentity(body);
+    if (!remoteId) {
+      throw new Error("The conversation service did not return an identity.");
+    }
+    return { remoteId };
+  },
+  async fetch(remoteId) {
+    const body = await conversationApi<unknown>(
+      `/api/conversations?search=${encodeURIComponent(remoteId)}`,
+    );
+    const item = readConversationSummaries(body).find(
+      (candidate) => candidate.conversationId === remoteId,
+    );
+    if (!item) throw new Error(`Conversation ${remoteId} was not found.`);
+    return {
+      remoteId,
+      status: "regular",
+      title: item.title,
+    };
+  },
+  async rename(remoteId, title) {
+    await conversationApi("/api/conversations", {
+      method: "POST",
+      body: JSON.stringify({ conversationId: remoteId, title }),
+    });
+  },
+  async archive() {
+    throw new Error("Conversation archiving is not supported.");
+  },
+  async delete(remoteId) {
+    await conversationApi("/api/conversations", {
+      method: "DELETE",
+      body: JSON.stringify({ arg: { conversationId: remoteId } }),
+    });
+  },
+  async generateTitle() {
+    return new ReadableStream({ start: (controller) => controller.close() });
+  },
+  unstable_useAdapters: useConversationHistory,
+});
 
 type Presentation = "simple" | "conversation";
 
@@ -1374,12 +1450,6 @@ const SettingsPanel: FC<{
   );
 };
 
-type ConversationSummary = {
-  conversationId: string;
-  title?: string;
-  updatedAt?: string;
-};
-
 const ConversationHistory: FC<{
   items: ConversationSummary[];
   search: string;
@@ -1391,31 +1461,7 @@ const ConversationHistory: FC<{
   const [renameTitle, setRenameTitle] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const openConversation = async (conversationId: string) => {
-    const response = await fetch(
-      apiUrl(`/api/conversations/${encodeURIComponent(conversationId)}`),
-    );
-    if (!response.ok) return;
-    const messages = (await response.json()) as Array<{
-      text?: string;
-      role?: string;
-      isCreatedByUser?: boolean;
-      sender?: string;
-    }>;
-    void aui.threads.switchToNewThread();
-    window.setTimeout(() => {
-      for (const message of messages) {
-        if (typeof message.text !== "string") continue;
-        aui.thread.append({
-          role:
-            message.isCreatedByUser === true ||
-            message.role === "user" ||
-            message.sender === "User"
-              ? "user"
-              : "assistant",
-          content: [{ type: "text", text: message.text }],
-        });
-      }
-    }, 0);
+    await aui.threads.switchToThread(conversationId);
   };
   const renameConversation = async (item: ConversationSummary) => {
     if (!renameTitle.trim()) return;
@@ -1553,7 +1599,6 @@ const NewConversationButton: FC = () => {
       type="button"
       className="flex w-full items-center gap-2 rounded-xl border border-[#d9adb9] bg-white px-3 py-2.5 text-sm font-semibold text-[#6f1d34] shadow-sm transition-colors hover:bg-[#fff7f9] focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
       onClick={() => {
-        window.sessionStorage.removeItem("obarito-conversation-id");
         void aui.threads.switchToNewThread();
       }}
     >
@@ -1563,11 +1608,38 @@ const NewConversationButton: FC = () => {
   );
 };
 
+const ConversationRecoveryStatus: FC = () => {
+  const state = useAuiState((aui) => {
+    const last = aui.thread.messages.at(-1);
+    const status = last?.role === "assistant" ? last.status : undefined;
+    return status?.type === "incomplete" && status.reason === "cancelled"
+      ? "cancelled"
+      : undefined;
+  });
+  if (state !== "cancelled") return null;
+  return (
+    <p
+      role="status"
+      className="pointer-events-none absolute inset-x-0 bottom-24 z-10 text-center text-xs text-[#8d6874]"
+    >
+      Response stopped. You can send another message or retry when ready.
+    </p>
+  );
+};
+
 export const Assistant = () => {
-  const runtime = useLocalRuntime(obaritoAdapter, {
-    adapters: {
-      attachments: new SimpleTextAttachmentAdapter(),
-    },
+  const [conversationScope, setConversationScope] =
+    useState<ConversationIdentityScope>({
+      kind: "guest",
+      id: "pending",
+    });
+  const threadListAdapter = useMemo(
+    () => createConversationThreadListAdapter(conversationScope),
+    [conversationScope],
+  );
+  const runtime = useRemoteThreadListRuntime({
+    adapter: threadListAdapter,
+    runtimeHook: useObaritoThreadRuntime,
   });
   const [presentation, setPresentation] = useState<Presentation>(() => {
     if (typeof window === "undefined") return "simple";
@@ -1630,6 +1702,7 @@ export const Assistant = () => {
     const body = (await response.json()) as {
       user?: { name?: unknown; obaritoKind?: unknown } | null;
     };
+    setConversationScope(conversationIdentityScope(body.user));
     if (body.user && typeof body.user.name === "string") {
       setAccountName(
         body.user.obaritoKind === "guest"
@@ -1647,6 +1720,43 @@ export const Assistant = () => {
     }
     void loadAccount();
   };
+
+  useEffect(() => {
+    let active = true;
+    void fetch(apiUrl("/api/chat")).then(async (response) => {
+      if (!response.ok || !active) return;
+      const body = (await response.json()) as {
+        user?: { name?: unknown; obaritoKind?: unknown } | null;
+      };
+      if (!active) return;
+      setConversationScope(conversationIdentityScope(body.user));
+      if (body.user && typeof body.user.name === "string") {
+        setAccountName(
+          body.user.obaritoKind === "guest"
+            ? `${body.user.name} · Guest`
+            : body.user.name,
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (presentation !== "conversation") return;
+    let active = true;
+    void fetch(apiUrl("/api/conversations")).then(async (response) => {
+      if (!response.ok || !active) return;
+      const body = (await response.json()) as {
+        conversations?: ConversationSummary[];
+      };
+      if (active) setHistory(body.conversations ?? []);
+    });
+    return () => {
+      active = false;
+    };
+  }, [presentation]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -1693,6 +1803,7 @@ export const Assistant = () => {
           </header>
           <div className="relative h-[calc(100dvh-4rem)] px-3 pb-3 sm:px-6 sm:pb-6">
             <Thread assistantName={assistantName} />
+            <ConversationRecoveryStatus />
             <FooterActions
               presentation={presentation}
               onPresentationChange={changePresentation}
@@ -1792,6 +1903,7 @@ export const Assistant = () => {
             )}
             <div className="min-w-0 flex-1 px-2 sm:px-4">
               <Thread assistantName={assistantName} />
+              <ConversationRecoveryStatus />
               <FooterActions
                 presentation={presentation}
                 onPresentationChange={changePresentation}

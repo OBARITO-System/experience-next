@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sanitizeConversationMessages } from "../../../lib/conversation-context";
 import { shouldFallbackToNonStreaming } from "../../../lib/chat-fallback";
+import { persistenceMessageIds } from "../../../lib/conversation-engine";
 
 export const runtime = "nodejs";
 
@@ -76,29 +77,6 @@ const titleFrom = (messages: ChatMessage[]) => {
   return text.trim().replace(/\s+/g, " ").slice(0, 80);
 };
 
-const decodeObaritoMarker = (content: string) => {
-  const match = content.match(/<!--OBARITO_RESULT:([A-Za-z0-9_-]+)-->/);
-  if (!match) return content;
-  try {
-    const padded = match[1]
-      .replace(/-/g, "+")
-      .replace(/_/g, "/")
-      .padEnd(Math.ceil(match[1].length / 4) * 4, "=");
-    const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
-    const result = JSON.parse(new TextDecoder().decode(bytes)) as {
-      content?: unknown;
-      citations?: unknown;
-    };
-    const text =
-      typeof result.content === "string"
-        ? result.content
-        : JSON.stringify(result.content);
-    return content.replace(match[0], text);
-  } catch {
-    return content.replace(/<!--OBARITO_RESULT:[^>]*-->/g, "");
-  }
-};
-
 const visibleStreamText = (raw: string) => {
   let text = "";
   for (const line of raw.split(/\r?\n/)) {
@@ -130,7 +108,7 @@ const visibleStreamText = (raw: string) => {
       text += data;
     }
   }
-  return decodeObaritoMarker(text.trim());
+  return text.trim();
 };
 
 const saveConversationMessage = async ({
@@ -161,6 +139,7 @@ const saveConversationMessage = async ({
       "content-type": JSON_TYPE,
       cookie: `${SESSION_COOKIE}=${session}`,
       origin: new URL(url).origin,
+      "idempotency-key": messageId,
     },
     body: JSON.stringify({
       conversationId,
@@ -172,6 +151,7 @@ const saveConversationMessage = async ({
       role: message.role,
       endpoint: "OBARITO",
       model,
+      status: "completed",
     }),
     redirect: "error",
     signal: request.signal,
@@ -339,7 +319,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let payload: { messages?: ChatMessage[]; conversationId?: string };
+  let payload: {
+    messages?: ChatMessage[];
+    conversationId?: string;
+    userMessageId?: string;
+  };
   try {
     payload = await request.json();
   } catch {
@@ -419,7 +403,13 @@ export async function POST(request: NextRequest) {
   const lastUser = [...payload.messages]
     .reverse()
     .find((message) => message.role === "user");
-  const userMessageId = crypto.randomUUID();
+  const stableUserMessageId =
+    typeof payload.userMessageId === "string" &&
+    /^[A-Za-z0-9._:-]{1,128}$/.test(payload.userMessageId)
+      ? payload.userMessageId
+      : crypto.randomUUID();
+  const { userMessageId, assistantMessageId } =
+    persistenceMessageIds(stableUserMessageId);
   let persistenceStatus = "none";
   if (conversationId && lastUser) {
     const userPersisted = await saveConversationMessage({
@@ -574,7 +564,7 @@ export async function POST(request: NextRequest) {
           conversationId,
           message: { role: "assistant", content: visibleStreamText(content) },
           model,
-          messageId: crypto.randomUUID(),
+          messageId: assistantMessageId,
           parentMessageId: userMessageId,
         });
         if (assistantPersisted) persistenceStatus = "complete";
@@ -615,7 +605,7 @@ export async function POST(request: NextRequest) {
                   content: visibleStreamText(rawStream),
                 },
                 model,
-                messageId: crypto.randomUUID(),
+                messageId: assistantMessageId,
                 parentMessageId: userMessageId,
               });
               if (assistantPersisted) persistenceStatus = "complete";
