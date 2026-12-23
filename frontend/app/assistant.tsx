@@ -9,7 +9,11 @@ import {
   useLocalRuntime,
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
-import { formatObaritoContent } from "@/lib/obarito-result";
+import {
+  formatObaritoMessageParts,
+  isObaritoResult,
+  renderObaritoResult,
+} from "@/lib/obarito-result";
 import { sanitizeConversationMessages } from "@/lib/conversation-context";
 import { useEffect, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
@@ -34,7 +38,17 @@ const toMessages = (messages: readonly ThreadMessage[]) =>
       })
       .flatMap((message) => {
         const messageText = message.content
-          .map((part) => (part.type === "text" ? part.text : ""))
+          .map((part) => {
+            if (part.type === "text") return part.text;
+            if (
+              part.type === "data" &&
+              part.name === "obarito-result" &&
+              isObaritoResult(part.data)
+            ) {
+              return renderObaritoResult(part.data);
+            }
+            return "";
+          })
           .join("")
           .replace(/OBARITO Intelligence unavailable[^\n]*(?:\n|$)/gi, "")
           .trim();
@@ -403,13 +417,13 @@ const obaritoAdapter: ChatModelAdapter = {
         }
       }
       yield {
-        content: [{ type: "text", text: formatObaritoContent(text) }],
+        content: formatObaritoMessageParts(text),
       };
       if (done) {
         if (raw) {
           text += raw;
           yield {
-            content: [{ type: "text", text: formatObaritoContent(text) }],
+            content: formatObaritoMessageParts(text),
           };
         }
         return;

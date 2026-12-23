@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sanitizeConversationMessages } from "../../../lib/conversation-context";
 import { shouldFallbackToNonStreaming } from "../../../lib/chat-fallback";
+import { formatObaritoContent } from "../../../lib/obarito-result";
 
 export const runtime = "nodejs";
 
@@ -76,29 +77,6 @@ const titleFrom = (messages: ChatMessage[]) => {
   return text.trim().replace(/\s+/g, " ").slice(0, 80);
 };
 
-const decodeObaritoMarker = (content: string) => {
-  const match = content.match(/<!--OBARITO_RESULT:([A-Za-z0-9_-]+)-->/);
-  if (!match) return content;
-  try {
-    const padded = match[1]
-      .replace(/-/g, "+")
-      .replace(/_/g, "/")
-      .padEnd(Math.ceil(match[1].length / 4) * 4, "=");
-    const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
-    const result = JSON.parse(new TextDecoder().decode(bytes)) as {
-      content?: unknown;
-      citations?: unknown;
-    };
-    const text =
-      typeof result.content === "string"
-        ? result.content
-        : JSON.stringify(result.content);
-    return content.replace(match[0], text);
-  } catch {
-    return content.replace(/<!--OBARITO_RESULT:[^>]*-->/g, "");
-  }
-};
-
 const visibleStreamText = (raw: string) => {
   let text = "";
   for (const line of raw.split(/\r?\n/)) {
@@ -130,7 +108,7 @@ const visibleStreamText = (raw: string) => {
       text += data;
     }
   }
-  return decodeObaritoMarker(text.trim());
+  return formatObaritoContent(text.trim());
 };
 
 const saveConversationMessage = async ({
