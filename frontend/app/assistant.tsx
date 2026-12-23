@@ -3,64 +3,19 @@
 import {
   AssistantRuntimeProvider,
   type ChatModelAdapter,
-  type ThreadMessage,
   SimpleTextAttachmentAdapter,
   useAui,
   useLocalRuntime,
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
+import { serializeThreadMessages } from "@/lib/conversation-context";
 import { formatObaritoContent } from "@/lib/obarito-result";
-import { sanitizeConversationMessages } from "@/lib/conversation-context";
 import { useEffect, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
 
 const apiUrl = (path: string) => {
   return path;
 };
-
-const toMessages = (messages: readonly ThreadMessage[]) =>
-  sanitizeConversationMessages(
-    messages
-      .slice(-200)
-      .filter((message) => message.role !== "system")
-      .filter((message) => {
-        if (message.role !== "assistant") return true;
-        const status = (
-          message as unknown as {
-            status?: { type?: string };
-          }
-        ).status?.type;
-        return status !== "failed" && status !== "cancelled";
-      })
-      .flatMap((message) => {
-        const messageText = message.content
-          .map((part) => (part.type === "text" ? part.text : ""))
-          .join("")
-          .replace(/OBARITO Intelligence unavailable[^\n]*(?:\n|$)/gi, "")
-          .trim();
-        const attachmentText =
-          "attachments" in message
-            ? (message.attachments ?? [])
-                .flatMap((attachment) =>
-                  attachment.content
-                    .filter((part) => part.type === "text")
-                    .map((part) => part.text),
-                )
-                .join("\n")
-            : "";
-        if (
-          message.role === "assistant" &&
-          (!messageText || /^(?:error|failed|cancelled)$/i.test(messageText))
-        ) {
-          return [];
-        }
-        const content = [messageText, attachmentText]
-          .filter(Boolean)
-          .join("\n");
-        if (!content.trim()) return [];
-        return [{ role: message.role as "user" | "assistant", content }];
-      }),
-  );
 
 const formatKnowledgeResults = (body: unknown) => {
   const record = body as {
@@ -334,7 +289,7 @@ const obaritoAdapter: ChatModelAdapter = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        messages: [identityMessage, ...toMessages(messages)],
+        messages: [identityMessage, ...serializeThreadMessages(messages)],
         conversationId,
         guest: true,
       }),

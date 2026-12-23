@@ -1,3 +1,5 @@
+import type { ThreadMessage } from "@assistant-ui/react";
+
 export type ConversationContextMessage = {
   role: "system" | "user" | "assistant";
   content: string;
@@ -32,3 +34,86 @@ export function sanitizeConversationMessages(
   }
   return kept;
 }
+
+export type ChatRequestMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export class EmptyChatTurnError extends Error {
+  constructor() {
+    super("Cannot serialize an empty chat turn.");
+    this.name = "EmptyChatTurnError";
+  }
+}
+
+export const serializeThreadMessages = (
+  messages: readonly ThreadMessage[],
+): ChatRequestMessage[] => {
+  const latest = messages.at(-1);
+  if (
+    !latest ||
+    (latest.role === "user" &&
+      ![
+        ...latest.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text),
+        ...latest.attachments.flatMap((attachment) =>
+          attachment.content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text),
+        ),
+      ].some((text) => text.trim()))
+  ) {
+    throw new EmptyChatTurnError();
+  }
+
+  const serialized = sanitizeConversationMessages(
+    messages
+      .slice(-200)
+      .filter((message) => message.role !== "system")
+      .filter((message) => {
+        if (message.role !== "assistant") return true;
+        const status = (
+          message as unknown as {
+            status?: { type?: string };
+          }
+        ).status?.type;
+        return status !== "failed" && status !== "cancelled";
+      })
+      .flatMap((message) => {
+        const messageText = message.content
+          .map((part) => (part.type === "text" ? part.text : ""))
+          .join("")
+          .replace(/OBARITO Intelligence unavailable[^\n]*(?:\n|$)/gi, "")
+          .trim();
+        const attachmentText =
+          message.role === "user"
+            ? message.attachments
+                .flatMap((attachment) => attachment.content)
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("\n")
+            : "";
+        if (
+          message.role === "assistant" &&
+          (!messageText || /^(?:error|failed|cancelled)$/i.test(messageText))
+        ) {
+          return [];
+        }
+        const content = [messageText, attachmentText]
+          .filter(Boolean)
+          .join("\n");
+        return content.trim()
+          ? [{ role: message.role as "user" | "assistant", content }]
+          : [];
+      }),
+  ).filter(
+    (message): message is ChatRequestMessage => message.role !== "system",
+  );
+
+  if (!serialized.some((message) => message.role === "user")) {
+    throw new EmptyChatTurnError();
+  }
+  return serialized;
+};

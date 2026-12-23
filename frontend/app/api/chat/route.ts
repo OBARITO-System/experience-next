@@ -366,6 +366,7 @@ export async function POST(request: NextRequest) {
   );
   if (
     payload.messages.length === 0 ||
+    payload.messages.at(-1)?.role !== "user" ||
     payload.messages.some(
       (message) => !message.content || message.content.length > 500000,
     )
