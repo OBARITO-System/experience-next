@@ -1,4 +1,5 @@
 import type { ThreadMessage } from "@assistant-ui/react";
+import { isObaritoResult, renderObaritoResult } from "./obarito-result.ts";
 
 export type ConversationContextMessage = {
   role: "system" | "user" | "assistant";
@@ -83,7 +84,17 @@ export const serializeThreadMessages = (
       })
       .flatMap((message) => {
         const messageText = message.content
-          .map((part) => (part.type === "text" ? part.text : ""))
+          .map((part) => {
+            if (part.type === "text") return part.text;
+            if (
+              part.type === "data" &&
+              part.name === "obarito-result" &&
+              isObaritoResult(part.data)
+            ) {
+              return renderObaritoResult(part.data);
+            }
+            return "";
+          })
           .join("")
           .replace(/OBARITO Intelligence unavailable[^\n]*(?:\n|$)/gi, "")
           .trim();

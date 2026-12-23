@@ -9,7 +9,7 @@ import {
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { serializeThreadMessages } from "@/lib/conversation-context";
-import { formatObaritoContent } from "@/lib/obarito-result";
+import { formatObaritoMessageParts } from "@/lib/obarito-result";
 import { useEffect, useState, type FC } from "react";
 import { MicIcon, PlusIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
 
@@ -358,13 +358,13 @@ const obaritoAdapter: ChatModelAdapter = {
         }
       }
       yield {
-        content: [{ type: "text", text: formatObaritoContent(text) }],
+        content: formatObaritoMessageParts(text),
       };
       if (done) {
         if (raw) {
           text += raw;
           yield {
-            content: [{ type: "text", text: formatObaritoContent(text) }],
+            content: formatObaritoMessageParts(text),
           };
         }
         return;

@@ -7,6 +7,7 @@ import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
+import { ObaritoResultView } from "@/lib/obarito-result-renderer";
 import { cn } from "@/lib/utils";
 import {
   ActionBarMorePrimitive,
@@ -344,6 +345,8 @@ const AssistantMessage: FC = () => {
         <MessagePrimitive.Parts>
           {({ part }) => {
             if (part.type === "text") return <MarkdownText />;
+            if (part.type === "data" && part.name === "obarito-result")
+              return <ObaritoResultView data={part.data} />;
             if (part.type === "tool-call")
               return part.toolUI ?? <ToolFallback {...part} />;
             return null;

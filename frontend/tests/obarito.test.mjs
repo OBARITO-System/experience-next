@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const marker = (value) =>
+  `<!--OBARITO_RESULT:${Buffer.from(JSON.stringify(value), "utf8").toString(
+    "base64url",
+  )}-->`;
+
+const completeResult = (overrides = {}) => ({
+  schemaVersion: 1,
+  kind: "text",
+  id: "result-1",
+  content: "Safe text",
+  status: "completed",
+  ...overrides,
+});
 
 test("Golf is the assistant name, not the user's name", async () => {
   const { resolveObaritoIdentity, assistantWelcome } =
@@ -19,25 +35,192 @@ test("Golf is the assistant name, not the user's name", async () => {
 });
 
 test("OBARITO result markers are decoded and raw markers are removed", async () => {
-  const { parseObaritoResult, formatObaritoContent } =
+  const { parseObaritoResult, formatObaritoMessageParts } =
     await import("../lib/obarito-result.ts");
-  const result = {
-    schemaVersion: 1,
-    kind: "text",
-    id: "result-1",
-    content: "Safe text",
-    status: "completed",
-  };
-  const encoded = Buffer.from(JSON.stringify(result), "utf8").toString(
-    "base64url",
-  );
-  const parsed = parseObaritoResult(`Before\n<!--OBARITO_RESULT:${encoded}-->`);
+  const parsed = parseObaritoResult(`Before\n${marker(completeResult())}`);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.prefix, "Before");
   assert.equal(parsed.result.content, "Safe text");
+  assert.deepEqual(
+    formatObaritoMessageParts(`Before\n${marker(completeResult())}`),
+    [
+      { type: "text", text: "Before" },
+      {
+        type: "data",
+        name: "obarito-result",
+        data: completeResult(),
+      },
+    ],
+  );
+});
+
+test("unknown result discriminators are rejected and removed", async () => {
+  const { parseObaritoResult, formatObaritoContent } =
+    await import("../lib/obarito-result.ts");
+  const marked = `Visible ${marker(completeResult({ kind: "script" }))}`;
+
+  assert.deepEqual(parseObaritoResult(marked), {
+    ok: false,
+    error: "malformed",
+  });
+  assert.equal(formatObaritoContent(marked), "Visible");
+});
+
+test("executable result and action fields are rejected", async () => {
+  const { isObaritoResult } = await import("../lib/obarito-result.ts");
+
   assert.equal(
-    formatObaritoContent(`Before\n<!--OBARITO_RESULT:${encoded}-->`),
-    "Before\n\nSafe text",
+    isObaritoResult(
+      completeResult({
+        html: '<img src=x onerror="alert(1)">',
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isObaritoResult(
+      completeResult({
+        actions: [
+          {
+            capability: "publish",
+            version: 1,
+            pendingApproval: true,
+            onClick: "publish()",
+          },
+        ],
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isObaritoResult(
+      completeResult({
+        kind: "table",
+        content: {
+          columns: ["Value"],
+          rows: [[{ html: "<script>run()</script>" }]],
+        },
+      }),
+    ),
+    false,
+  );
+});
+
+test("malformed and executable citations are rejected", async () => {
+  const { isObaritoResult } = await import("../lib/obarito-result.ts");
+
+  assert.equal(
+    isObaritoResult(completeResult({ citations: [{ sourceId: "source" }] })),
+    false,
+  );
+  assert.equal(
+    isObaritoResult(
+      completeResult({
+        citations: [
+          {
+            sourceId: "source",
+            revisionId: "revision",
+            uri: "javascript:alert(1)",
+          },
+        ],
+      }),
+    ),
+    false,
+  );
+});
+
+test("safe list table and document results render as escaped structures", async () => {
+  const { ObaritoResultView } =
+    await import("../lib/obarito-result-renderer.ts");
+
+  const list = renderToStaticMarkup(
+    createElement(ObaritoResultView, {
+      data: completeResult({
+        kind: "list",
+        content: ["One", "<script>alert(1)</script>"],
+      }),
+    }),
+  );
+  assert.match(list, /aria-label="Result list"/);
+  assert.match(list, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(list, /<script>/);
+
+  const table = renderToStaticMarkup(
+    createElement(ObaritoResultView, {
+      data: completeResult({
+        kind: "table",
+        content: { columns: ["Name"], rows: [["Safe"]] },
+      }),
+    }),
+  );
+  assert.match(table, /aria-label="Result table"/);
+  assert.match(table, /scope="col"/);
+  assert.match(table, />Safe<\/td>/);
+
+  const document = renderToStaticMarkup(
+    createElement(ObaritoResultView, {
+      data: completeResult({
+        kind: "document",
+        content: "A safe document.",
+      }),
+    }),
+  );
+  assert.match(document, /aria-label="Document result"/);
+  assert.match(document, /A safe document\./);
+});
+
+test("unsupported actions remain disabled descriptors", async () => {
+  const { ObaritoResultView } =
+    await import("../lib/obarito-result-renderer.ts");
+  const html = renderToStaticMarkup(
+    createElement(ObaritoResultView, {
+      data: completeResult({
+        kind: "approval",
+        content: "Review requested.",
+        actions: [
+          {
+            capability: "delete-all",
+            version: "1",
+            pendingApproval: true,
+            label: "Delete everything",
+          },
+        ],
+      }),
+    }),
+  );
+
+  assert.match(html, /disabled=""/);
+  assert.match(html, /aria-label="Delete everything is unavailable"/);
+  assert.doesNotMatch(html, /onclick=|href=|formaction=/i);
+});
+
+test("citations retain accessible keyboard-safe links and valid text display", async () => {
+  const { ObaritoResultView } =
+    await import("../lib/obarito-result-renderer.ts");
+  const { formatObaritoContent } = await import("../lib/obarito-result.ts");
+  const result = completeResult({
+    citations: [
+      {
+        sourceId: "source-1",
+        revisionId: "revision-1",
+        label: "Evidence",
+        uri: "https://example.com/evidence",
+      },
+    ],
+  });
+  const html = renderToStaticMarkup(
+    createElement(ObaritoResultView, { data: result }),
+  );
+
+  assert.match(html, />Safe text<\/p>/);
+  assert.match(html, /aria-label="Sources"/);
+  assert.match(
+    html,
+    /href="https:\/\/example\.com\/evidence" target="_blank" rel="noopener noreferrer" aria-label="Open source: Evidence"/,
+  );
+  assert.equal(
+    formatObaritoContent(marker(result)),
+    "Safe text\n\n**Sources**\n- [Evidence](<https://example.com/evidence>)",
   );
 });
 
