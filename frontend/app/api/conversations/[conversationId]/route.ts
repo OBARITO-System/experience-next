@@ -55,21 +55,24 @@ export async function GET(
   if (!/^[A-Za-z0-9._:-]{1,128}$/.test(conversationId)) {
     return NextResponse.json({ code: "INVALID_CONVERSATION" }, { status: 400 });
   }
-  const upstream = await fetch(
-    new URL(
-      `/api/messages/${encodeURIComponent(conversationId)}?sortBy=createdAt&sortDirection=asc&pageSize=200`,
-      EXPERIENCE_URL,
-    ),
-    {
-      headers: {
-        accept: "application/json",
-        cookie: `${SESSION_COOKIE}=${session}`,
-        origin: new URL(EXPERIENCE_URL).origin,
-      },
-      redirect: "error",
-      signal: request.signal,
-    },
+  const cursor = request.nextUrl.searchParams.get("cursor")?.trim();
+  const upstreamUrl = new URL(
+    `/api/messages/${encodeURIComponent(conversationId)}`,
+    EXPERIENCE_URL,
   );
+  upstreamUrl.searchParams.set("sortBy", "createdAt");
+  upstreamUrl.searchParams.set("sortDirection", "asc");
+  upstreamUrl.searchParams.set("pageSize", "200");
+  if (cursor) upstreamUrl.searchParams.set("cursor", cursor);
+  const upstream = await fetch(upstreamUrl, {
+    headers: {
+      accept: "application/json",
+      cookie: `${SESSION_COOKIE}=${session}`,
+      origin: new URL(EXPERIENCE_URL).origin,
+    },
+    redirect: "error",
+    signal: request.signal,
+  });
   const body = await upstream.text();
   const response = new NextResponse(body, {
     status: upstream.status,

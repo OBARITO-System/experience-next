@@ -80,8 +80,11 @@ export async function GET(request: NextRequest) {
     );
   }
   const search = request.nextUrl.searchParams.get("search")?.trim();
+  const cursor = request.nextUrl.searchParams.get("cursor")?.trim();
   const url = upstreamUrl(
-    `/api/convos?limit=50&sortBy=updatedAt&sortDirection=desc${search ? `&search=${encodeURIComponent(search)}` : ""}`,
+    `/api/convos?limit=50&sortBy=updatedAt&sortDirection=desc${
+      cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
+    }${search ? `&search=${encodeURIComponent(search)}` : ""}`,
   );
   if (!url) {
     return NextResponse.json(
@@ -117,7 +120,12 @@ export async function POST(request: NextRequest) {
     );
   }
   const payload = await request.json();
-  const url = upstreamUrl("/api/convos/update");
+  const create = !(
+    payload &&
+    typeof payload === "object" &&
+    typeof payload.conversationId === "string"
+  );
+  const url = upstreamUrl(create ? "/api/convos" : "/api/convos/update");
   if (!url) {
     return NextResponse.json(
       { code: "OBARITO_EXPERIENCE_NOT_CONFIGURED" },
