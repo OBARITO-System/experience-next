@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  isPublicKnowledgePath,
   proxyKnowledgeResource,
+  resolveKnowledgeSession,
   validateKnowledgePath,
 } from "../../../../lib/knowledge-gateway";
 
@@ -52,8 +54,12 @@ const proxy = async (
       { status: 400 },
     );
   }
-  const session = await ensureSession(request);
-  if (!session) {
+  const session = await resolveKnowledgeSession(
+    path,
+    request.cookies.get(SESSION_COOKIE)?.value,
+    () => ensureSession(request),
+  );
+  if (!isPublicKnowledgePath(path) && !session) {
     return NextResponse.json(
       { code: "PLATFORM_SESSION_REQUIRED" },
       { status: 401 },
@@ -77,13 +83,15 @@ const proxy = async (
   if (etag) response.headers.set("etag", etag);
   const location = upstream.headers.get("location");
   if (location) response.headers.set("location", location);
-  response.cookies.set(SESSION_COOKIE, session, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 60 * 60 * 24 * 30,
-  });
+  if (session) {
+    response.cookies.set(SESSION_COOKIE, session, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+    });
+  }
   return response;
 };
 

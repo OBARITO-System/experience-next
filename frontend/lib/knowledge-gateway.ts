@@ -1,13 +1,26 @@
 const SESSION_COOKIE = "obarito_session";
 const JSON_TYPE = "application/json";
+const FORWARDED_QUERY_KEYS = ["q", "language", "limit"] as const;
 
 export const validateKnowledgePath = (path: readonly string[]) =>
   path.length > 0 &&
   path.every((part) => /^[A-Za-z0-9._:-]{1,128}$/.test(part));
 
+export const isPublicKnowledgePath = (path: readonly string[]) =>
+  path[0] === "v1" && path[1] === "public";
+
+export const resolveKnowledgeSession = (
+  path: readonly string[],
+  existingSession: string | undefined,
+  loadSession: () => Promise<string | undefined>,
+) =>
+  isPublicKnowledgePath(path)
+    ? Promise.resolve(existingSession)
+    : loadSession();
+
 type KnowledgeProxyOptions = {
   path: readonly string[];
-  session: string;
+  session?: string;
   experienceUrl: string;
   fetcher?: typeof fetch;
 };
@@ -23,18 +36,25 @@ export const proxyKnowledgeResource = async (
     `/api/obarito/knowledge/${path.join("/")}`,
     experienceUrl,
   );
-  upstreamUrl.search = new URL(request.url).search;
+  const requestUrl = new URL(request.url);
+  for (const key of FORWARDED_QUERY_KEYS) {
+    for (const value of requestUrl.searchParams.getAll(key)) {
+      upstreamUrl.searchParams.append(key, value);
+    }
+  }
   const headers = new Headers({
     accept: JSON_TYPE,
-    "content-type": JSON_TYPE,
-    cookie: `${SESSION_COOKIE}=${session}`,
     origin: new URL(experienceUrl).origin,
   });
-  request.headers.forEach((value, name) => {
-    if (name === "idempotency-key" || name === "if-match") {
-      headers.set(name, value);
-    }
-  });
+  if (session) headers.set("cookie", `${SESSION_COOKIE}=${session}`);
+  if (request.method !== "GET") {
+    headers.set("content-type", JSON_TYPE);
+    request.headers.forEach((value, name) => {
+      if (name === "idempotency-key" || name === "if-match") {
+        headers.set(name, value);
+      }
+    });
+  }
   return fetcher(upstreamUrl, {
     method: request.method,
     headers,

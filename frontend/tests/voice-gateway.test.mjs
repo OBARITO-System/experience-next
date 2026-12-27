@@ -122,13 +122,46 @@ test("LiveKit credentials are requested and validated from the gateway", async (
   );
 });
 
-test("public Knowledge search forwards query parameters and session headers", async () => {
-  const { proxyKnowledgeResource } =
+test("production Knowledge proxy preserves anonymous and guest search", async () => {
+  const { proxyKnowledgeResource, resolveKnowledgeSession } =
     await import("../lib/knowledge-gateway.ts");
   const calls = [];
-  const response = await proxyKnowledgeResource(
+  let sessionLoads = 0;
+  const fetcher = async (input, init) => {
+    calls.push({ input: String(input), init });
+    return Response.json({ items: [] });
+  };
+  const anonymous = await proxyKnowledgeResource(
     new Request(
-      "https://frontend.example/api/knowledge/v1/public/knowledge/search?q=climate&language=en&limit=5",
+      "https://frontend.example/api/knowledge/v1/public/knowledge/search?q=cobalt&language=en&limit=5&ignored=secret",
+      {
+        headers: {
+          authorization: "Bearer client-controlled",
+          "x-client-secret": "not-forwarded",
+          "if-match": "not-forwarded-on-get",
+        },
+      },
+    ),
+    {
+      path: ["v1", "public", "knowledge", "search"],
+      experienceUrl: "http://experience:3080",
+      fetcher,
+    },
+  );
+  assert.equal(
+    await resolveKnowledgeSession(
+      ["v1", "public", "knowledge", "search"],
+      undefined,
+      async () => {
+        sessionLoads += 1;
+        return "unexpected-refreshed-session";
+      },
+    ),
+    undefined,
+  );
+  const guest = await proxyKnowledgeResource(
+    new Request(
+      "https://frontend.example/api/knowledge/v1/public/knowledge/search?q=cobalt&language=en&limit=5",
       {
         headers: {
           authorization: "Bearer client-controlled",
@@ -140,28 +173,34 @@ test("public Knowledge search forwards query parameters and session headers", as
     {
       path: ["v1", "public", "knowledge", "search"],
       session: "fixture-session-token-1234567890abcdef",
-      experienceUrl: "https://experience.example/runtime",
-      fetcher: async (input, init) => {
-        calls.push({ input: String(input), init });
-        return Response.json({ items: [] });
-      },
+      experienceUrl: "http://experience:3080",
+      fetcher,
     },
   );
 
-  assert.equal(response.status, 200);
-  assert.equal(calls.length, 1);
+  assert.equal(anonymous.status, 200);
+  assert.equal(guest.status, 200);
+  assert.equal(sessionLoads, 0);
+  assert.equal(calls.length, 2);
   assert.equal(
     calls[0].input,
-    "https://experience.example/api/obarito/knowledge/v1/public/knowledge/search?q=climate&language=en&limit=5",
+    "http://experience:3080/api/obarito/knowledge/v1/public/knowledge/search?q=cobalt&language=en&limit=5",
   );
   assert.equal(calls[0].init.method, "GET");
   assert.equal(calls[0].init.body, undefined);
-  const headers = new Headers(calls[0].init.headers);
+  const anonymousHeaders = new Headers(calls[0].init.headers);
+  assert.equal(anonymousHeaders.get("cookie"), null);
+  assert.equal(anonymousHeaders.get("content-type"), null);
+  assert.equal(anonymousHeaders.get("authorization"), null);
+  assert.equal(anonymousHeaders.get("x-client-secret"), null);
+  assert.equal(anonymousHeaders.get("if-match"), null);
+  assert.equal(calls[1].input, calls[0].input);
+  const headers = new Headers(calls[1].init.headers);
   assert.equal(
     headers.get("cookie"),
     "obarito_session=fixture-session-token-1234567890abcdef",
   );
-  assert.equal(headers.get("origin"), "https://experience.example");
+  assert.equal(headers.get("origin"), "http://experience:3080");
   assert.equal(headers.get("authorization"), null);
 });
 
