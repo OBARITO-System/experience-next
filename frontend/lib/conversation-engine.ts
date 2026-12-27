@@ -345,58 +345,101 @@ export async function* readConversationStream(
 ) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let buffered = "";
+  const abortError = () =>
+    new DOMException("The stream was cancelled.", "AbortError");
+  let lineBuffer = "";
+  let eventData: string[] = [];
   let text = "";
-  const drain = (final: boolean) => {
-    const lines = buffered.split(/\r?\n/);
-    if (!final) buffered = lines.pop() ?? "";
-    else buffered = "";
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      if (!trimmed.startsWith("data:")) {
-        text += `${line}\n`;
-        continue;
-      }
-      const data = trimmed.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      try {
-        const payload = JSON.parse(data) as {
-          choices?: Array<{
-            delta?: { content?: unknown };
-            message?: { content?: unknown };
-            text?: unknown;
-          }>;
-        };
-        const choice = payload.choices?.[0];
-        text +=
-          (typeof choice?.delta?.content === "string"
-            ? choice.delta.content
-            : "") ||
-          (typeof choice?.message?.content === "string"
-            ? choice.message.content
-            : "") ||
-          (typeof choice?.text === "string" ? choice.text : "");
-      } catch {
-        text += data;
-      }
+  let eventStream = false;
+  let yieldedLength = 0;
+
+  const appendEvent = () => {
+    const data = eventData.join("\n").trim();
+    eventData = [];
+    if (!data || data === "[DONE]") return;
+    try {
+      const payload = JSON.parse(data) as {
+        choices?: Array<{
+          delta?: { content?: unknown };
+          message?: { content?: unknown };
+          text?: unknown;
+        }>;
+        error?: unknown;
+      };
+      if (payload.error) return;
+      const choice = payload.choices?.[0];
+      text +=
+        (typeof choice?.delta?.content === "string"
+          ? choice.delta.content
+          : "") ||
+        (typeof choice?.message?.content === "string"
+          ? choice.message.content
+          : "") ||
+        (typeof choice?.text === "string" ? choice.text : "");
+    } catch {
+      text += data;
     }
   };
+
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!eventStream && /^(?:data:|event:|id:|retry:|:)/.test(trimmed)) {
+      eventStream = true;
+    }
+    if (!eventStream) {
+      text += `${line}\n`;
+      return;
+    }
+    if (!trimmed) {
+      appendEvent();
+      return;
+    }
+    if (!trimmed.startsWith("data:")) return;
+    const data = trimmed.slice(5).replace(/^\s/, "");
+    eventData.push(data);
+  };
+
+  const drainLines = (final: boolean) => {
+    const lines = lineBuffer.split(/\r?\n/);
+    if (final) {
+      lineBuffer = "";
+    } else {
+      lineBuffer = lines.pop() ?? "";
+    }
+    for (const line of lines) processLine(line);
+    if (final && lineBuffer) processLine(lineBuffer);
+    if (final && eventData.length > 0) appendEvent();
+  };
+
+  const cancelReader = () => {
+    void reader.cancel(abortError()).catch(() => {});
+  };
+  if (abortSignal.aborted) cancelReader();
+  abortSignal.addEventListener("abort", cancelReader, { once: true });
+
   try {
-    while (!abortSignal.aborted) {
+    while (true) {
+      if (abortSignal.aborted) throw abortError();
       const { done, value } = await reader.read();
+      if (abortSignal.aborted) throw abortError();
       if (done) {
-        buffered += decoder.decode();
-        drain(true);
-        if (text) yield conversationTextParts(text);
+        lineBuffer += decoder.decode();
+        drainLines(true);
+        if (text && text.length !== yieldedLength) {
+          yieldedLength = text.length;
+          yield conversationTextParts(text);
+        }
         return;
       }
-      buffered += decoder.decode(value, { stream: true });
-      drain(false);
-      if (text) yield conversationTextParts(text);
+      lineBuffer += decoder.decode(value, { stream: true });
+      drainLines(false);
+      if (text && text.length !== yieldedLength) {
+        yieldedLength = text.length;
+        yield conversationTextParts(text);
+      }
     }
-    throw new DOMException("The stream was cancelled.", "AbortError");
   } finally {
+    abortSignal.removeEventListener("abort", cancelReader);
     reader.releaseLock();
   }
 }

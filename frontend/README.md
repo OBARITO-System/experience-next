@@ -33,8 +33,16 @@ accept streamed text or SSE responses, and support cancellation through the
 assistant runtime. Legacy `/preview-next/*` URLs redirect to the corresponding
 root-relative route for rollback compatibility.
 
+LiveKit voice credentials are requested with
+`POST /api/platform/voice/token`. The Platform owns the token and server
+credentials; its authenticated response must contain `{ url, token }`.
+Experience-next forwards only the `obarito_session` cookie, then uses
+`livekit-client` for microphone, transcript, remote-audio, listening, speaking,
+mute, and stop state.
+
 ## Key files
 
 - `app/assistant.tsx` - assistant runtime and existing-backend adapter
 - `components/assistant-ui/elements/thread.aui` - conversational thread UI
+- `lib/livekit-voice-adapter.ts` - LiveKit voice transport and audio lifecycle
 - `.env.example` - backend endpoint configuration

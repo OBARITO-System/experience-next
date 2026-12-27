@@ -170,3 +170,25 @@ test("non-text parts are neither mutated nor serialized as malformed text", asyn
   ]);
   assert.deepEqual(input, before);
 });
+
+test("upstream chat failures are converted to safe retryable messages", async () => {
+  const { publicChatError } = await import("../lib/chat-error.ts");
+  const secret = "postgres://operator:secret@internal.invalid/chat";
+
+  assert.equal(
+    publicChatError(401, { error: { code: "PLATFORM_SESSION_REQUIRED" } }),
+    "Sign in to continue this conversation.",
+  );
+  assert.equal(
+    publicChatError(503, {
+      error: { code: "INFERENCE_UNAVAILABLE", detail: secret },
+    }),
+    "OBARITO is temporarily unavailable. Try again.",
+  );
+  assert.doesNotMatch(
+    publicChatError(502, {
+      error: { code: "INFERENCE_FAILED", detail: secret },
+    }),
+    /postgres|secret|internal/i,
+  );
+});

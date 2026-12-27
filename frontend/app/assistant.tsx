@@ -10,6 +10,8 @@ import {
   useAuiState,
   useLocalRuntime,
   useRemoteThreadListRuntime,
+  useVoiceControls,
+  useVoiceState,
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import {
@@ -24,8 +26,19 @@ import {
   type ConversationSummary,
 } from "@/lib/conversation-engine";
 import { serializeThreadMessages } from "@/lib/conversation-context";
+import { publicChatError } from "@/lib/chat-error";
+import { LiveKitVoiceAdapter } from "@/lib/livekit-voice-adapter";
+import { requestLiveKitCredentials } from "@/lib/voice-credentials";
 import { useEffect, useMemo, useState, type FC } from "react";
-import { MicIcon, PlusIcon, PanelLeftIcon, SettingsIcon } from "lucide-react";
+import {
+  MicIcon,
+  MicOffIcon,
+  PanelLeftIcon,
+  PhoneOffIcon,
+  PlusIcon,
+  SettingsIcon,
+  Volume2Icon,
+} from "lucide-react";
 
 const apiUrl = (path: string) => {
   return path;
@@ -307,27 +320,11 @@ const obaritoAdapter: ChatModelAdapter = {
       signal: abortSignal,
     });
     if (!response.ok || !response.body) {
-      let detail = "";
+      let errorBody: unknown;
       try {
-        const data = await response.json();
-        if (typeof data.error === "string") {
-          detail = ` ${data.error}`;
-        } else if (data.error && typeof data.error === "object") {
-          const error = data.error as {
-            code?: unknown;
-            detail?: unknown;
-          };
-          const code = typeof error.code === "string" ? error.code : undefined;
-          const detailText =
-            typeof error.detail === "string" ? ` ${error.detail}` : "";
-          detail = code ? ` ${code}${detailText}` : ` (${response.status})`;
-        } else {
-          detail = ` (${response.status})`;
-        }
-      } catch {
-        detail = ` (${response.status})`;
-      }
-      throw new Error(`OBARITO Intelligence unavailable.${detail}`);
+        errorBody = await response.json();
+      } catch {}
+      throw new Error(publicChatError(response.status, errorBody));
     }
 
     for await (const content of readConversationStream(
@@ -339,10 +336,15 @@ const obaritoAdapter: ChatModelAdapter = {
   },
 };
 
+const obaritoVoiceAdapter = new LiveKitVoiceAdapter({
+  credentials: requestLiveKitCredentials,
+});
+
 const useObaritoThreadRuntime = () =>
   useLocalRuntime(obaritoAdapter, {
     adapters: {
       attachments: new SimpleTextAttachmentAdapter(),
+      voice: obaritoVoiceAdapter,
     },
   });
 
@@ -451,106 +453,102 @@ const createConversationThreadListAdapter = (
 
 type Presentation = "simple" | "conversation";
 
-type SpeechRecognitionResultEventLike = {
-  resultIndex: number;
-  results: ArrayLike<{
-    isFinal: boolean;
-    0: { transcript: string };
-  }>;
-};
-
-type SpeechRecognitionLike = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-  onresult: ((event: SpeechRecognitionResultEventLike) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-};
-
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
-
 const VoiceControl: FC = () => {
-  const aui = useAui();
-  const [active, setActive] = useState(false);
-  const [status, setStatus] = useState("Voice");
+  const voice = useVoiceState();
+  const { connect, disconnect, mute, unmute } = useVoiceControls();
+  const textRunActive = useAuiState((state) => state.thread.isRunning);
+  const status = voice?.status.type;
+  const isStarting = status === "starting";
+  const isRunning = status === "running";
+  const mode =
+    voice?.mode === "speaking"
+      ? voice.isMuted
+        ? "Speaking, microphone muted"
+        : "Speaking, microphone active"
+      : voice?.isMuted
+        ? "Microphone muted"
+        : "Listening, microphone active";
+  const label = isStarting
+    ? "Connecting voice transport and microphone"
+    : isRunning
+      ? mode
+      : voice?.status.type === "ended" && voice.status.reason === "error"
+        ? "Voice unavailable"
+        : "Voice";
 
-  const toggle = async () => {
-    if (active) {
-      setActive(false);
-      setStatus("Voice");
-      return;
-    }
-    if (!window.isSecureContext) {
-      setStatus("HTTPS required");
-      return;
-    }
-    const globals = window as Window & {
-      SpeechRecognition?: SpeechRecognitionConstructor;
-      webkitSpeechRecognition?: SpeechRecognitionConstructor;
-    };
-    const Recognition =
-      globals.SpeechRecognition ?? globals.webkitSpeechRecognition;
-    if (!Recognition) {
-      setStatus("Not supported");
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((track) => track.stop());
-    } catch {
-      setStatus("Permission denied");
-      return;
-    }
-    const recognition = new Recognition() as unknown as SpeechRecognitionLike;
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.lang = navigator.language || "en";
-    recognition.onresult = (event) => {
-      let transcript = "";
-      for (
-        let index = event.resultIndex;
-        index < event.results.length;
-        index += 1
-      ) {
-        const result = event.results[index];
-        if (result.isFinal) transcript += result[0].transcript;
-      }
-      if (transcript.trim()) {
-        aui.composer.setText(transcript.trim());
-        void aui.composer.send();
-      }
-    };
-    recognition.onerror = (event) => {
-      setStatus(event.error === "not-allowed" ? "Permission denied" : "Voice");
-      setActive(false);
-    };
-    recognition.onend = () => {
-      setActive(false);
-      setStatus("Voice");
-    };
-    setActive(true);
-    setStatus("Listening");
-    recognition.start();
-  };
+  if (!isStarting && !isRunning) {
+    return (
+      <>
+        <button
+          type="button"
+          className="flex size-9 items-center justify-center rounded-full border border-[#d9adb9] bg-white/80 text-[#7d1f3b] focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label="Start voice input"
+          title={
+            textRunActive
+              ? "Finish the current response before connecting"
+              : label
+          }
+          disabled={textRunActive}
+          onClick={() => connect()}
+        >
+          <MicIcon className="size-4" />
+        </button>
+        {label === "Voice unavailable" && (
+          <span className="sr-only" role="status">
+            Voice unavailable. Try again.
+          </span>
+        )}
+      </>
+    );
+  }
 
   return (
-    <button
-      type="button"
-      className={`flex size-9 items-center justify-center rounded-full border transition-colors focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none ${
-        active
-          ? "border-[#7d1f3b] bg-[#7d1f3b] text-white"
-          : "border-[#d9adb9] bg-white/80 text-[#7d1f3b]"
-      }`}
-      aria-label={active ? "Stop voice input" : "Start voice input"}
-      title={`${status} — browser speech fallback; LiveKit unavailable`}
-      onClick={() => void toggle()}
-    >
-      <MicIcon className={`size-4 ${active ? "animate-pulse" : ""}`} />
-    </button>
+    <div className="flex items-center gap-1" role="group" aria-label={label}>
+      <button
+        type="button"
+        className="flex size-9 items-center justify-center rounded-full border border-[#7d1f3b] bg-[#7d1f3b] text-white focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
+        aria-label={
+          isStarting
+            ? "Cancel voice connection"
+            : voice?.isMuted
+              ? "Unmute microphone"
+              : "Mute microphone"
+        }
+        title={label}
+        onClick={() =>
+          isStarting || !voice
+            ? disconnect()
+            : voice.isMuted
+              ? unmute()
+              : mute()
+        }
+      >
+        {isStarting ? (
+          <span className="size-4 animate-pulse rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" />
+        ) : voice?.mode === "speaking" ? (
+          <Volume2Icon
+            className={`size-4 ${
+              voice.isMuted ? "opacity-60" : "animate-pulse"
+            }`}
+          />
+        ) : voice?.isMuted ? (
+          <MicOffIcon className="size-4" />
+        ) : (
+          <MicIcon className="size-4 animate-pulse motion-reduce:animate-none" />
+        )}
+      </button>
+      {isRunning && (
+        <button
+          type="button"
+          className="flex size-9 items-center justify-center rounded-full border border-[#d9adb9] bg-white/80 text-[#7d1f3b] focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
+          aria-label="Stop voice input"
+          title="Stop voice conversation"
+          onClick={() => disconnect()}
+        >
+          <PhoneOffIcon className="size-4" />
+        </button>
+      )}
+    </div>
   );
 };
 
@@ -1016,7 +1014,7 @@ const FooterActions: FC<{
     },
     "What's New": {
       title: "What's New",
-      body: "Released: Experience-next is now the primary interface at /, with guest access, real text chat, session routing, Knowledge, Economy, voice controls and account settings.\n\nCompatibility: legacy /preview-next links continue to redirect to their root equivalents.\n\nExperimental: browser voice fallback and structured result rendering.\n\nPlanned: LiveKit voice, wake-word enrollment and expanded account workflows.",
+      body: "Released: Experience-next is now the primary interface at /, with guest access, real text chat, session routing, Knowledge, Economy, account settings, and backend-authenticated LiveKit voice controls.\n\nCompatibility: legacy /preview-next links continue to redirect to their root equivalents.\n\nExperimental: voice transcription and structured result rendering depend on the existing Platform capabilities.\n\nPlanned: consent-based wake-name activation and expanded account workflows.",
     },
   };
   return (
@@ -1048,7 +1046,7 @@ const FooterActions: FC<{
           className="rounded-full border border-[#d9adb9] px-2 py-1 font-semibold text-[#7d1f3b]"
           onClick={() => {
             const control = document.querySelector<HTMLButtonElement>(
-              '[aria-label="Start voice input"], [aria-label="Stop voice input"]',
+              '[aria-label="Start voice input"], [aria-label="Cancel voice connection"], [aria-label="Stop voice input"]',
             );
             control?.click();
           }}
@@ -1110,21 +1108,6 @@ const SettingsPanel: FC<{
     typeof window === "undefined"
       ? "light"
       : (window.localStorage.getItem("obarito-appearance") ?? "light"),
-  );
-  const [autoPlayback, setAutoPlayback] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.localStorage.getItem("obarito-auto-playback") === "true",
-  );
-  const [wakeEnabled, setWakeEnabled] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.localStorage.getItem("obarito-wake-enabled") === "true",
-  );
-  const [wakeName, setWakeName] = useState(() =>
-    typeof window === "undefined"
-      ? ""
-      : (window.localStorage.getItem("obarito-wake-name") ?? assistantName),
   );
   useEffect(() => {
     document.documentElement.lang = language;
@@ -1261,74 +1244,18 @@ const SettingsPanel: FC<{
                   LiveKit voice transport
                 </strong>
                 <p className="mt-1 text-xs text-[#8d6874]">
-                  Not connected in this preview. The reference repository does
-                  not expose a verified LiveKit transport contract. Manual
-                  browser speech remains an optional fallback only.
+                  Voice credentials come from the authenticated Platform
+                  session. The interface shows listening or speaking only after
+                  microphone activation succeeds.
                 </p>
+                <div className="mt-3">
+                  <VoiceControl />
+                </div>
               </div>
-              <label className="flex items-center justify-between gap-4 rounded-xl border border-[#ead8dd] p-4">
-                <span>
-                  <span className="block text-sm font-medium">
-                    Automatic playback
-                  </span>
-                  <span className="block text-xs text-[#8d6874]">
-                    Not operational until the voice service is connected.
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={autoPlayback}
-                  onChange={(event) => {
-                    setAutoPlayback(event.target.checked);
-                    window.localStorage.setItem(
-                      "obarito-auto-playback",
-                      String(event.target.checked),
-                    );
-                  }}
-                  disabled
-                />
-              </label>
-              <label className="block">
-                <span className="mb-2 block text-sm font-medium">
-                  Wake name preference
-                </span>
-                <input
-                  value={wakeName}
-                  onChange={(event) => setWakeName(event.target.value)}
-                  onBlur={() => {
-                    const name = wakeName.trim().slice(0, 32);
-                    setWakeName(name);
-                    if (name) {
-                      window.localStorage.setItem("obarito-wake-name", name);
-                    } else {
-                      window.localStorage.removeItem("obarito-wake-name");
-                    }
-                  }}
-                  className="w-full rounded-xl border border-[#d9adb9] px-3 py-2.5"
-                  placeholder={assistantName || "OBARITO"}
-                />
-              </label>
-              <label className="flex items-center justify-between gap-4 rounded-xl border border-[#ead8dd] p-4">
-                <span>
-                  <span className="block text-sm font-medium">
-                    Wake-name activation
-                  </span>
-                  <span className="block text-xs text-[#8d6874]">
-                    Preference only. Recognition is not operational.
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={wakeEnabled}
-                  onChange={(event) => {
-                    setWakeEnabled(event.target.checked);
-                    window.localStorage.setItem(
-                      "obarito-wake-enabled",
-                      String(event.target.checked),
-                    );
-                  }}
-                />
-              </label>
+              <p className="text-xs text-[#8d6874]">
+                Remote assistant audio is attached and played through the
+                LiveKit room after the browser grants microphone access.
+              </p>
             </div>
           )}
           {section === "Privacy and Data" && (

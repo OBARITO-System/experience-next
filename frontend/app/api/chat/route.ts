@@ -17,11 +17,8 @@ type ChatMessage = {
   text?: string;
 };
 
-const jsonError = (status: number, code: string, detail?: string) =>
-  NextResponse.json(
-    { error: { code, type: "about:blank", ...(detail ? { detail } : {}) } },
-    { status },
-  );
+const jsonError = (status: number, code: string) =>
+  NextResponse.json({ error: { code, type: "about:blank" } }, { status });
 
 const cookieValue = (request: NextRequest) =>
   request.cookies.get(SESSION_COOKIE)?.value;
@@ -313,11 +310,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   if (!EXPERIENCE_URL) {
-    return jsonError(
-      503,
-      "OBARITO_EXPERIENCE_NOT_CONFIGURED",
-      "Set OBARITO_EXPERIENCE_URL on the deployment.",
-    );
+    return jsonError(503, "OBARITO_EXPERIENCE_NOT_CONFIGURED");
   }
 
   let payload: {
@@ -459,11 +452,11 @@ export async function POST(request: NextRequest) {
   let upstream: Response;
   try {
     upstream = await chat(true);
-  } catch (error) {
+  } catch {
     if (request.signal.aborted) {
       return new NextResponse(null, { status: 499 });
     }
-    return jsonError(503, "INFERENCE_UNAVAILABLE", String(error));
+    return jsonError(503, "INFERENCE_UNAVAILABLE");
   }
 
   if (upstream.status === 401 || upstream.status === 403) {
@@ -517,16 +510,12 @@ export async function POST(request: NextRequest) {
           fallbackCode =
             fallbackBody.error?.code ?? fallbackBody.code ?? fallbackCode;
         } catch {}
-        return jsonError(
-          upstream.status,
-          fallbackCode,
-          fallbackDetail.slice(0, 500),
-        );
+        return jsonError(upstream.status, fallbackCode);
       }
     } else {
       let originalCode = "INFERENCE_UNAVAILABLE";
       originalCode = code || originalCode;
-      return jsonError(upstream.status, originalCode, detail.slice(0, 500));
+      return jsonError(upstream.status, originalCode);
     }
   }
 
@@ -540,7 +529,7 @@ export async function POST(request: NextRequest) {
       };
       code = body.error?.code ?? body.code ?? code;
     } catch {}
-    return jsonError(upstream.status, code, detail.slice(0, 500));
+    return jsonError(upstream.status, code);
   }
   if (!upstream.body) {
     return jsonError(502, "INFERENCE_RESPONSE_INVALID");

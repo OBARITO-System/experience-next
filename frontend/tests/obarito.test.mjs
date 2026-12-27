@@ -429,6 +429,59 @@ test("cancelled streams fail recovery state instead of yielding success", async 
   );
 });
 
+test("SSE control fields are never rendered as assistant text", async () => {
+  const { readConversationStream } =
+    await import("../lib/conversation-engine.ts");
+  const stream = new ReadableStream({
+    start(value) {
+      value.enqueue(
+        new TextEncoder().encode(
+          'event: message\r\nid: event-1\r\nretry: 1000\r\ndata: {"choices":[{"delta":{"content":"Visible"}}]}\r\n\r\ndata: [DONE]\r\n\r\n',
+        ),
+      );
+      value.close();
+    },
+  });
+  const updates = [];
+
+  for await (const content of readConversationStream(
+    stream,
+    new AbortController().signal,
+  )) {
+    updates.push(content);
+  }
+
+  assert.deepEqual(updates.at(-1), [
+    {
+      type: "text",
+      text: "Visible",
+    },
+  ]);
+});
+
+test(
+  "aborting a stalled stream rejects and releases the pending reader",
+  { timeout: 250 },
+  async () => {
+    const { readConversationStream } =
+      await import("../lib/conversation-engine.ts");
+    const controller = new AbortController();
+    const stream = new ReadableStream();
+    const pending = readConversationStream(stream, controller.signal)
+      .next()
+      .then(
+        () => assert.fail("unexpected completed stream update"),
+        (error) => error,
+      );
+
+    controller.abort();
+
+    const error = await pending;
+    assert.equal(error instanceof DOMException, true);
+    assert.equal(error.name, "AbortError");
+  },
+);
+
 test("Experience-next uses root paths with preview compatibility redirects", async () => {
   const [nextConfig, assistant] = await Promise.all([
     readFile(new URL("../next.config.ts", import.meta.url), "utf8"),
