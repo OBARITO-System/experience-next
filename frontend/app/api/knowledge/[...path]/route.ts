@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  proxyKnowledgeResource,
+  validateKnowledgePath,
+} from "../../../../lib/knowledge-gateway";
 
 const EXPERIENCE_URL =
   process.env.OBARITO_EXPERIENCE_URL ?? process.env.OBARITO_EXPERIENCE_ORIGIN;
@@ -34,7 +38,6 @@ const ensureSession = async (request: NextRequest) => {
 const proxy = async (
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
-  method: string,
 ) => {
   if (!EXPERIENCE_URL) {
     return NextResponse.json(
@@ -43,10 +46,7 @@ const proxy = async (
     );
   }
   const { path } = await context.params;
-  if (
-    !path.length ||
-    path.some((part) => !/^[A-Za-z0-9._:-]{1,128}$/.test(part))
-  ) {
+  if (!validateKnowledgePath(path)) {
     return NextResponse.json(
       { code: "INVALID_KNOWLEDGE_PATH" },
       { status: 400 },
@@ -60,28 +60,10 @@ const proxy = async (
     );
   }
 
-  const upstreamUrl = new URL(
-    `/api/obarito/knowledge/${path.join("/")}`,
-    EXPERIENCE_URL,
-  );
-  const headers = new Headers({
-    accept: JSON_TYPE,
-    "content-type": JSON_TYPE,
-    cookie: `${SESSION_COOKIE}=${session}`,
-    origin: new URL(EXPERIENCE_URL).origin,
-  });
-  request.headers.forEach((value, name) => {
-    if (name === "idempotency-key" || name === "if-match") {
-      headers.set(name, value);
-    }
-  });
-  const body = method === "GET" ? undefined : await request.text();
-  const upstream = await fetch(upstreamUrl, {
-    method,
-    headers,
-    body,
-    redirect: "error",
-    signal: request.signal,
+  const upstream = await proxyKnowledgeResource(request, {
+    path,
+    session,
+    experienceUrl: EXPERIENCE_URL,
   });
   const responseBody = await upstream.text();
   const response = new NextResponse(responseBody, {
@@ -108,9 +90,9 @@ const proxy = async (
 export const GET = (
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
-) => proxy(request, context, "GET");
+) => proxy(request, context);
 
 export const POST = (
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
-) => proxy(request, context, "POST");
+) => proxy(request, context);

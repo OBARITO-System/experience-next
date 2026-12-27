@@ -121,3 +121,54 @@ test("LiveKit credentials are requested and validated from the gateway", async (
     /token/,
   );
 });
+
+test("public Knowledge search forwards query parameters and session headers", async () => {
+  const { proxyKnowledgeResource } =
+    await import("../lib/knowledge-gateway.ts");
+  const calls = [];
+  const response = await proxyKnowledgeResource(
+    new Request(
+      "https://frontend.example/api/knowledge/v1/public/knowledge/search?q=climate&language=en&limit=5",
+      {
+        headers: {
+          authorization: "Bearer client-controlled",
+          cookie:
+            "obarito_session=fixture-session-token-1234567890abcdef; other=ignored",
+        },
+      },
+    ),
+    {
+      path: ["v1", "public", "knowledge", "search"],
+      session: "fixture-session-token-1234567890abcdef",
+      experienceUrl: "https://experience.example/runtime",
+      fetcher: async (input, init) => {
+        calls.push({ input: String(input), init });
+        return Response.json({ items: [] });
+      },
+    },
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0].input,
+    "https://experience.example/api/obarito/knowledge/v1/public/knowledge/search?q=climate&language=en&limit=5",
+  );
+  assert.equal(calls[0].init.method, "GET");
+  assert.equal(calls[0].init.body, undefined);
+  const headers = new Headers(calls[0].init.headers);
+  assert.equal(
+    headers.get("cookie"),
+    "obarito_session=fixture-session-token-1234567890abcdef",
+  );
+  assert.equal(headers.get("origin"), "https://experience.example");
+  assert.equal(headers.get("authorization"), null);
+});
+
+test("private Knowledge paths retain strict route validation", async () => {
+  const { validateKnowledgePath } = await import("../lib/knowledge-gateway.ts");
+
+  assert.equal(validateKnowledgePath(["v1", "entities", "private"]), true);
+  assert.equal(validateKnowledgePath(["v1", "../private"]), false);
+  assert.equal(validateKnowledgePath([]), false);
+});
