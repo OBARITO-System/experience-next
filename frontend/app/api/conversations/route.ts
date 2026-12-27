@@ -120,12 +120,20 @@ export async function POST(request: NextRequest) {
     );
   }
   const payload = await request.json();
-  const create = !(
+  const conversationId =
     payload &&
     typeof payload === "object" &&
     typeof payload.conversationId === "string"
-  );
-  const url = upstreamUrl(create ? "/api/convos" : "/api/convos/update");
+      ? payload.conversationId
+      : undefined;
+  const title =
+    payload && typeof payload === "object" && typeof payload.title === "string"
+      ? payload.title
+      : undefined;
+  if (!conversationId || !title) {
+    return NextResponse.json({ code: "INVALID_REQUEST" }, { status: 400 });
+  }
+  const url = upstreamUrl("/api/convos/update");
   if (!url) {
     return NextResponse.json(
       { code: "OBARITO_EXPERIENCE_NOT_CONFIGURED" },
@@ -135,7 +143,7 @@ export async function POST(request: NextRequest) {
   const upstream = await fetch(url, {
     method: "POST",
     headers: proxyHeaders(request, session),
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ arg: { conversationId, title } }),
     redirect: "error",
     signal: request.signal,
   });

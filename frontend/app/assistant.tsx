@@ -19,9 +19,13 @@ import {
   conversationStoreKey,
   createConversationChatPayload,
   fetchConversationHistory,
-  readConversationIdentity,
+  isProvisionalConversationId,
+  provisionalConversationId,
+  readConversationLink,
   readConversationSummaries,
+  readGenerationStartHeaders,
   readConversationStream,
+  rememberConversationLink,
   type ConversationIdentityScope,
   type ConversationSummary,
 } from "@/lib/conversation-engine";
@@ -307,14 +311,24 @@ const obaritoAdapter: ChatModelAdapter = {
           : "Use OBARITO as the assistant identity."
       } Never confuse the user's own name with the assistant's name.`,
     };
+    const remoteId = conversationId;
+    const conversationLink = remoteId
+      ? readConversationLink(remoteId)
+      : undefined;
+    const canonicalConversationId =
+      conversationLink?.conversationId ??
+      (remoteId && !isProvisionalConversationId(remoteId)
+        ? remoteId
+        : undefined);
     const response = await fetch(apiUrl("/api/chat"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(
         createConversationChatPayload(
           [identityMessage, ...serializeThreadMessages(messages)],
-          conversationId,
+          canonicalConversationId,
           recentUser?.id,
+          conversationLink?.responseMessageId,
         ),
       ),
       signal: abortSignal,
@@ -327,11 +341,26 @@ const obaritoAdapter: ChatModelAdapter = {
       throw new Error(publicChatError(response.status, errorBody));
     }
 
-    for await (const content of readConversationStream(
-      response.body,
-      abortSignal,
-    )) {
-      yield { content };
+    const generation = readGenerationStartHeaders(response.headers);
+    if (remoteId && generation) {
+      rememberConversationLink(remoteId, generation);
+    }
+    try {
+      for await (const content of readConversationStream(
+        response.body,
+        abortSignal,
+      )) {
+        yield { content };
+      }
+    } catch (error) {
+      if (generation && abortSignal.aborted) {
+        await fetch(apiUrl("/api/chat"), {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(generation),
+        }).catch(() => {});
+      }
+      throw error;
     }
   },
 };
@@ -370,7 +399,12 @@ const useConversationHistory = () => {
       async load() {
         const { remoteId } = aui.threadListItem.getState();
         if (!remoteId) return { messages: [] };
-        const messages = await fetchConversationHistory(remoteId, (path) =>
+        const link = readConversationLink(remoteId);
+        if (isProvisionalConversationId(remoteId) && !link) {
+          return { messages: [] };
+        }
+        const canonicalId = link?.conversationId ?? remoteId;
+        const messages = await fetchConversationHistory(canonicalId, (path) =>
           conversationApi(path),
         );
         return {
@@ -404,45 +438,47 @@ const createConversationThreadListAdapter = (
       })),
     };
   },
-  async initialize() {
-    const body = await conversationApi<unknown>("/api/conversations", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: "New conversation" }),
-    });
-    const remoteId = readConversationIdentity(body);
-    if (!remoteId) {
-      throw new Error("The conversation service did not return an identity.");
-    }
-    return { remoteId };
+  async initialize(threadId) {
+    return { remoteId: provisionalConversationId(scope, threadId) };
   },
   async fetch(remoteId) {
+    const link = readConversationLink(remoteId);
+    if (isProvisionalConversationId(remoteId) && !link) {
+      return { remoteId, status: "regular" };
+    }
+    const canonicalId = link?.conversationId ?? remoteId;
     const body = await conversationApi<unknown>(
-      `/api/conversations?search=${encodeURIComponent(remoteId)}`,
+      `/api/conversations?search=${encodeURIComponent(canonicalId)}`,
     );
     const item = readConversationSummaries(body).find(
-      (candidate) => candidate.conversationId === remoteId,
+      (candidate) => candidate.conversationId === canonicalId,
     );
-    if (!item) throw new Error(`Conversation ${remoteId} was not found.`);
+    if (!item) throw new Error(`Conversation ${canonicalId} was not found.`);
     return {
-      remoteId,
+      remoteId: canonicalId,
       status: "regular",
       title: item.title,
     };
   },
   async rename(remoteId, title) {
+    const link = readConversationLink(remoteId);
+    if (isProvisionalConversationId(remoteId) && !link) return;
+    const canonicalId = link?.conversationId ?? remoteId;
     await conversationApi("/api/conversations", {
       method: "POST",
-      body: JSON.stringify({ conversationId: remoteId, title }),
+      body: JSON.stringify({ conversationId: canonicalId, title }),
     });
   },
   async archive() {
     throw new Error("Conversation archiving is not supported.");
   },
   async delete(remoteId) {
+    const link = readConversationLink(remoteId);
+    if (isProvisionalConversationId(remoteId) && !link) return;
+    const canonicalId = link?.conversationId ?? remoteId;
     await conversationApi("/api/conversations", {
       method: "DELETE",
-      body: JSON.stringify({ arg: { conversationId: remoteId } }),
+      body: JSON.stringify({ arg: { conversationId: canonicalId } }),
     });
   },
   async generateTitle() {

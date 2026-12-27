@@ -290,22 +290,41 @@ test("reopened follow-ups reuse the stable conversation identity", async () => {
   );
 });
 
-test("retries derive the same server message ids", async () => {
-  const { persistenceMessageIds } =
+test("generation payloads omit provisional ids and preserve canonical parents", async () => {
+  const { createConversationChatPayload, provisionalConversationId } =
     await import("../lib/conversation-engine.ts");
-  assert.deepEqual(
-    persistenceMessageIds("user-message-1"),
-    persistenceMessageIds("user-message-1"),
+  const messages = [{ role: "user", content: "Continue there" }];
+  const provisional = provisionalConversationId(
+    { kind: "guest", id: "guest-1" },
+    "thread-1",
   );
-  assert.deepEqual(persistenceMessageIds("user-message-1"), {
-    userMessageId: "user-message-1",
-    assistantMessageId: "user-message-1:assistant",
-  });
+
+  assert.deepEqual(
+    createConversationChatPayload(messages, provisional, "user-1"),
+    { messages, userMessageId: "user-1" },
+  );
+  assert.deepEqual(
+    createConversationChatPayload(
+      messages,
+      "conversation-42",
+      "user-2",
+      "response-1",
+    ),
+    {
+      messages,
+      conversationId: "conversation-42",
+      userMessageId: "user-2",
+      parentMessageId: "response-1",
+    },
+  );
 });
 
-test("guest and authenticated conversation stores cannot share identity", async () => {
-  const { conversationIdentityScope, conversationStoreKey } =
-    await import("../lib/conversation-engine.ts");
+test("guest and authenticated conversation identity is isolated", async () => {
+  const {
+    conversationIdentityScope,
+    conversationStoreKey,
+    provisionalConversationId,
+  } = await import("../lib/conversation-engine.ts");
   const guest = conversationStoreKey(
     conversationIdentityScope({ id: "account-1", obaritoKind: "guest" }),
   );
@@ -313,6 +332,63 @@ test("guest and authenticated conversation stores cannot share identity", async 
     conversationIdentityScope({ id: "account-1" }),
   );
   assert.notEqual(guest, authenticated);
+  assert.notEqual(
+    provisionalConversationId(
+      conversationIdentityScope({ id: "account-1", obaritoKind: "guest" }),
+      "thread-1",
+    ),
+    provisionalConversationId(
+      conversationIdentityScope({ id: "account-1" }),
+      "thread-1",
+    ),
+  );
+});
+
+test("generation ACKs are fail-closed and map provisional conversations", async () => {
+  const {
+    provisionalConversationId,
+    readConversationLink,
+    readGenerationStart,
+    rememberConversationLink,
+  } = await import("../lib/conversation-engine.ts");
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const ack = readGenerationStart({
+    status: "started",
+    streamId: "conversation-42",
+    conversationId: "conversation-42",
+    generationCreatedAt: 1000,
+    responseMessageId: "response-1",
+    generationProtocolVersion: 2,
+  });
+  assert.deepEqual(ack, {
+    status: "started",
+    streamId: "conversation-42",
+    conversationId: "conversation-42",
+    generationCreatedAt: 1000,
+    responseMessageId: "response-1",
+  });
+  assert.equal(
+    readGenerationStart({
+      ...ack,
+      generationProtocolVersion: 1,
+    }),
+    undefined,
+  );
+
+  const provisional = provisionalConversationId(
+    { kind: "authenticated", id: "account-1" },
+    "thread-1",
+  );
+  rememberConversationLink(provisional, ack, storage);
+  assert.equal(
+    readConversationLink(provisional, storage)?.conversationId,
+    "conversation-42",
+  );
 });
 
 test("paged history preserves server order and structured citations", async () => {
@@ -457,6 +533,77 @@ test("SSE control fields are never rendered as assistant text", async () => {
       text: "Visible",
     },
   ]);
+});
+
+test("generation protocol deltas project into assistant text", async () => {
+  const { readConversationStream } =
+    await import("../lib/conversation-engine.ts");
+  const stream = new ReadableStream({
+    start(value) {
+      value.enqueue(
+        new TextEncoder().encode(
+          [
+            'data: {"created":true,"message":{"messageId":"user-1","text":"Do not render the prompt"}}',
+            "",
+            'data: {"event":"on_message_delta","data":{"delta":{"content":[{"type":"text","text":"Visible "} ]}}}',
+            "",
+            'data: {"event":"on_message_delta","data":{"delta":{"content":{"type":"text","text":"answer"}}}}',
+            "",
+            'data: {"final":true,"responseMessage":{"text":"Visible answer"}}',
+            "",
+          ].join("\n"),
+        ),
+      );
+      value.close();
+    },
+  });
+  const updates = [];
+
+  for await (const content of readConversationStream(
+    stream,
+    new AbortController().signal,
+  )) {
+    updates.push(content);
+  }
+
+  assert.equal(
+    updates.some((content) =>
+      content.some(
+        (part) => part.type === "text" && part.text.includes("Do not render"),
+      ),
+    ),
+    false,
+  );
+  assert.deepEqual(updates.at(-1), [
+    {
+      type: "text",
+      text: "Visible answer",
+    },
+  ]);
+});
+
+test("generation errors are not rendered as successful assistant text", async () => {
+  const { readConversationStream } =
+    await import("../lib/conversation-engine.ts");
+  const stream = new ReadableStream({
+    start(value) {
+      value.enqueue(
+        new TextEncoder().encode(
+          'event: error\ndata: {"error":"provider failure"}\n\n',
+        ),
+      );
+      value.close();
+    },
+  });
+
+  await assert.rejects(async () => {
+    for await (const unused of readConversationStream(
+      stream,
+      new AbortController().signal,
+    )) {
+      assert.fail(`unexpected completed stream update: ${unused}`);
+    }
+  }, /OBARITO generation failed/);
 });
 
 test(
