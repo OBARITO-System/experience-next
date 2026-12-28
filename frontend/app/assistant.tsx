@@ -31,9 +31,16 @@ import {
 } from "@/lib/conversation-engine";
 import { serializeThreadMessages } from "@/lib/conversation-context";
 import { publicChatError } from "@/lib/chat-error";
+import { publicKnowledgeSearchUrl } from "@/lib/knowledge-gateway";
 import { LiveKitVoiceAdapter } from "@/lib/livekit-voice-adapter";
 import { requestLiveKitCredentials } from "@/lib/voice-credentials";
-import { useEffect, useMemo, useState, type FC } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type FC,
+} from "react";
 import {
   MicIcon,
   MicOffIcon,
@@ -155,17 +162,14 @@ const obaritoAdapter: ChatModelAdapter = {
         )
         .trim();
       try {
-        const result = await fetch(apiUrl("/api/platform/search"), {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            query: query || recentText,
-            scope: "public",
-            languages: [navigator.language || "en"],
-            limit: 10,
-            cursor: null,
-          }),
-        });
+        const result = await fetch(
+          apiUrl(
+            publicKnowledgeSearchUrl(
+              query || recentText,
+              navigator.language || "en",
+            ),
+          ),
+        );
         const body = await result.json();
         yield {
           content: [
@@ -490,12 +494,22 @@ const createConversationThreadListAdapter = (
 type Presentation = "simple" | "conversation";
 
 const VoiceControl: FC = () => {
+  const aui = useAui();
   const voice = useVoiceState();
   const { connect, disconnect, mute, unmute } = useVoiceControls();
   const textRunActive = useAuiState((state) => state.thread.isRunning);
+  const clientState = useSyncExternalStore(
+    obaritoVoiceAdapter.subscribe,
+    obaritoVoiceAdapter.getState,
+    obaritoVoiceAdapter.getState,
+  );
+  const [voiceTargetError, setVoiceTargetError] = useState("");
   const status = voice?.status.type;
   const isStarting = status === "starting";
   const isRunning = status === "running";
+  const voiceUnavailable =
+    clientState.microphone === "denied" ||
+    clientState.microphone === "unavailable";
   const mode =
     voice?.mode === "speaking"
       ? voice.isMuted
@@ -504,11 +518,16 @@ const VoiceControl: FC = () => {
       : voice?.isMuted
         ? "Microphone muted"
         : "Listening, microphone active";
+  const readiness =
+    clientState.transport === "connected"
+      ? `Transport connected. ${clientState.microphone === "ready" ? "Microphone ready." : `Microphone ${clientState.microphone}.`} Worker ${clientState.worker}. Audio ${clientState.audio}.`
+      : `Voice transport ${clientState.transport}. Worker ${clientState.worker}. Audio ${clientState.audio}.`;
   const label = isStarting
-    ? "Connecting voice transport and microphone"
+    ? "Connecting voice transport and requesting microphone access"
     : isRunning
       ? mode
-      : voice?.status.type === "ended" && voice.status.reason === "error"
+      : voiceUnavailable ||
+          (voice?.status.type === "ended" && voice.status.reason === "error")
         ? "Voice unavailable"
         : "Voice";
 
@@ -525,7 +544,24 @@ const VoiceControl: FC = () => {
               : label
           }
           disabled={textRunActive}
-          onClick={() => connect()}
+          onClick={() => {
+            setVoiceTargetError("");
+            const remoteId = aui.threadListItem.getState().remoteId;
+            const generation = remoteId
+              ? readConversationLink(remoteId)
+              : undefined;
+            if (!generation) {
+              setVoiceTargetError(
+                "Send a message in this conversation before starting voice.",
+              );
+              return;
+            }
+            obaritoVoiceAdapter.setTarget({
+              conversationId: generation.conversationId,
+              generationCreatedAt: generation.generationCreatedAt,
+            });
+            connect();
+          }}
         >
           <MicIcon className="size-4" />
         </button>
@@ -534,12 +570,21 @@ const VoiceControl: FC = () => {
             Voice unavailable. Try again.
           </span>
         )}
+        {voiceTargetError && (
+          <span className="sr-only" role="status">
+            {voiceTargetError}
+          </span>
+        )}
       </>
     );
   }
 
   return (
-    <div className="flex items-center gap-1" role="group" aria-label={label}>
+    <div
+      className="flex items-center gap-1"
+      role="group"
+      aria-label={`${label}. ${readiness}`}
+    >
       <button
         type="button"
         className="flex size-9 items-center justify-center rounded-full border border-[#7d1f3b] bg-[#7d1f3b] text-white focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
@@ -584,6 +629,9 @@ const VoiceControl: FC = () => {
           <PhoneOffIcon className="size-4" />
         </button>
       )}
+      <span className="sr-only" role="status" aria-live="polite">
+        {readiness}
+      </span>
     </div>
   );
 };
@@ -604,6 +652,10 @@ const LivingServicesPanel: FC<{
   const [contributionText, setContributionText] = useState("");
   const [publicationConsent, setPublicationConsent] = useState(false);
   const [submission, setSubmission] = useState("");
+  const [contributionProposal, setContributionProposal] = useState<{
+    title: string;
+    text: string;
+  }>();
 
   useEffect(() => {
     if (!open) return;
@@ -654,17 +706,14 @@ const LivingServicesPanel: FC<{
     setError("");
     setSearchResults(null);
     try {
-      const response = await fetch(apiUrl("/api/platform/search"), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          query: search.trim(),
-          scope: "public",
-          languages: [navigator.language?.slice(0, 35) || "en"],
-          limit: 10,
-          cursor: null,
-        }),
-      });
+      const response = await fetch(
+        apiUrl(
+          publicKnowledgeSearchUrl(
+            search.trim(),
+            navigator.language?.slice(0, 35) || "en",
+          ),
+        ),
+      );
       const body = await response.json();
       if (!response.ok) {
         setError(
@@ -682,84 +731,19 @@ const LivingServicesPanel: FC<{
     }
   };
 
-  const submitContribution = async () => {
-    if (!publicationConsent) {
-      setSubmission("Publication consent is required.");
-      return;
-    }
+  const prepareContribution = () => {
     if (!contributionTitle.trim() || !contributionText.trim()) {
       setSubmission("Title and information are required.");
       return;
     }
-    setLoading(true);
-    setSubmission("");
-    try {
-      const entityResponse = await fetch(apiUrl("/api/knowledge/entities"), {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "idempotency-key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({
-          kind: "service",
-          label: contributionTitle.trim(),
-          aliases: [],
-        }),
-      });
-      const entity = await entityResponse.json();
-      if (!entityResponse.ok) {
-        setSubmission(
-          typeof entity.code === "string"
-            ? entity.code
-            : "Knowledge publication is unavailable.",
-        );
-        return;
-      }
-      const entityId = typeof entity.id === "string" ? entity.id : undefined;
-      if (!entityId) {
-        setSubmission("The knowledge service returned an invalid response.");
-        return;
-      }
-      const etag = entityResponse.headers.get("etag") ?? '"1"';
-      const intakeResponse = await fetch(apiUrl("/api/knowledge/intake/text"), {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "idempotency-key": crypto.randomUUID(),
-          "if-match": etag,
-        },
-        body: JSON.stringify({
-          entityId,
-          language: navigator.language?.slice(0, 35) || "en",
-          predicate: "Contributed by the OBARITO account",
-          value: contributionText.trim(),
-          attribution: "Contributed through OBARITO",
-          rights: {
-            commercialize: false,
-            train: false,
-            publicAuthorized: true,
-          },
-        }),
-      });
-      const intake = await intakeResponse.json();
-      if (!intakeResponse.ok) {
-        setSubmission(
-          typeof intake.code === "string"
-            ? intake.code
-            : "Knowledge intake is unavailable.",
-        );
-        return;
-      }
-      setSubmission(
-        "Submission received. Public publication requires the existing review and approval workflow.",
-      );
-      setContributionText("");
-      setPublicationConsent(false);
-    } catch {
-      setSubmission("Knowledge submission is unavailable.");
-    } finally {
-      setLoading(false);
-    }
+    setContributionProposal({
+      title: contributionTitle.trim(),
+      text: contributionText.trim(),
+    });
+    setPublicationConsent(false);
+    setSubmission(
+      "Proposal prepared locally. Nothing has been published or sent.",
+    );
   };
 
   const tabs = ["Knowledge", "Economy", "Personal", "Workspace"] as const;
@@ -901,23 +885,55 @@ const LivingServicesPanel: FC<{
                     className="min-h-32 resize-y rounded-xl border border-[#d9adb9] px-3 py-2.5"
                     placeholder="Information to submit"
                   />
-                  <label className="flex items-start gap-2 text-sm text-[#71545e]">
-                    <input
-                      type="checkbox"
-                      checked={publicationConsent}
-                      onChange={(event) =>
-                        setPublicationConsent(event.target.checked)
-                      }
-                    />
-                    I consent to submission for public review and publication.
-                  </label>
+                  <p className="text-sm text-[#71545e]">
+                    Publication is a separate confirmation action after this
+                    proposal has been reviewed.
+                  </p>
                   <button
                     type="button"
                     className="justify-self-start rounded-xl border border-[#d9adb9] px-3 py-2 text-sm font-semibold text-[#7d1f3b]"
-                    onClick={() => void submitContribution()}
+                    disabled={accountName.startsWith("Guest")}
+                    onClick={prepareContribution}
                   >
-                    Submit for review
+                    Prepare proposal
                   </button>
+                  {contributionProposal && (
+                    <section
+                      className="space-y-3 rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3"
+                      aria-label="Contribution proposal"
+                    >
+                      <h4 className="font-semibold">
+                        {contributionProposal.title}
+                      </h4>
+                      <p className="text-sm whitespace-pre-wrap">
+                        {contributionProposal.text}
+                      </p>
+                      <label className="flex items-start gap-2 text-sm text-[#71545e]">
+                        <input
+                          type="checkbox"
+                          checked={publicationConsent}
+                          onChange={(event) =>
+                            setPublicationConsent(event.target.checked)
+                          }
+                        />
+                        I have reviewed this proposal and explicitly consent to
+                        request publication.
+                      </label>
+                      <button
+                        type="button"
+                        className="rounded-xl border border-[#ead8dd] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled={!publicationConsent}
+                        aria-disabled={!publicationConsent}
+                        onClick={() =>
+                          setSubmission(
+                            "Publication remains unavailable until a verified action is approved. No data was sent.",
+                          )
+                        }
+                      >
+                        Request publication
+                      </button>
+                    </section>
+                  )}
                   {submission && (
                     <p className="text-sm text-[#71545e]" role="status">
                       {submission}

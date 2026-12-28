@@ -6,6 +6,19 @@ export const validateKnowledgePath = (path: readonly string[]) =>
   path.length > 0 &&
   path.every((part) => /^[A-Za-z0-9._:-]{1,128}$/.test(part));
 
+export const publicKnowledgeSearchUrl = (
+  query: string,
+  language: string,
+  limit = 10,
+) => {
+  const params = new URLSearchParams({
+    q: query.trim(),
+    language: language.trim().slice(0, 35) || "en",
+    limit: String(Math.min(100, Math.max(1, Math.trunc(limit)))),
+  });
+  return `/api/knowledge/v1/public/knowledge/search?${params.toString()}`;
+};
+
 export const isPublicKnowledgePath = (path: readonly string[]) =>
   path[0] === "v1" && path[1] === "public";
 

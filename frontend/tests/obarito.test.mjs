@@ -170,6 +170,7 @@ test("safe list table and document results render as escaped structures", async 
 });
 
 test("unsupported actions remain disabled descriptors", async () => {
+  const { isObaritoResult } = await import("../lib/obarito-result.ts");
   const { ObaritoResultView } =
     await import("../lib/obarito-result-renderer.ts");
   const html = renderToStaticMarkup(
@@ -183,6 +184,10 @@ test("unsupported actions remain disabled descriptors", async () => {
             version: "1",
             pendingApproval: true,
             label: "Delete everything",
+            metadata: {
+              state: "pending",
+              actionId: "action-1",
+            },
           },
         ],
       }),
@@ -191,6 +196,45 @@ test("unsupported actions remain disabled descriptors", async () => {
 
   assert.match(html, /disabled=""/);
   assert.match(html, /aria-label="Delete everything is unavailable"/);
+  assert.match(html, /data-action-state="pending"/);
+  assert.match(html, /Pending approval/);
+  assert.doesNotMatch(html, /onclick=|href=|formaction=/i);
+  assert.equal(
+    isObaritoResult(
+      completeResult({
+        actions: [
+          {
+            capability: "delete-all",
+            version: "1",
+            pendingApproval: true,
+            metadata: { state: "unknown" },
+          },
+        ],
+      }),
+    ),
+    false,
+  );
+});
+
+test("action descriptors expose only review states", async () => {
+  const { ObaritoResultView } =
+    await import("../lib/obarito-result-renderer.ts");
+  const html = renderToStaticMarkup(
+    createElement(ObaritoResultView, {
+      data: completeResult({
+        actions: ["pending", "rejected", "completed"].map((state) => ({
+          capability: `contribution.${state}`,
+          version: 1,
+          pendingApproval: state === "pending",
+          metadata: { state },
+        })),
+      }),
+    }),
+  );
+
+  assert.match(html, /data-action-state="pending"/);
+  assert.match(html, /data-action-state="rejected"/);
+  assert.match(html, /data-action-state="completed"/);
   assert.doesNotMatch(html, /onclick=|href=|formaction=/i);
 });
 

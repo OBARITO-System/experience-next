@@ -3,8 +3,28 @@ export type LiveKitCredentials = {
   token: string;
 };
 
+export type LiveKitVoiceTarget = {
+  conversationId: string;
+  generationCreatedAt: number;
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+const validateVoiceTarget = (value: LiveKitVoiceTarget): LiveKitVoiceTarget => {
+  if (
+    typeof value.conversationId !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(value.conversationId) ||
+    !Number.isSafeInteger(value.generationCreatedAt) ||
+    value.generationCreatedAt < 0
+  ) {
+    throw new Error("A valid active conversation generation is required.");
+  }
+  return {
+    conversationId: value.conversationId,
+    generationCreatedAt: value.generationCreatedAt,
+  };
+};
 
 export const validateLiveKitCredentials = (
   value: unknown,
@@ -32,15 +52,21 @@ type Fetcher = (
 ) => Promise<Response>;
 
 export const requestLiveKitCredentials = async (
+  target: LiveKitVoiceTarget,
   fetcher: Fetcher = fetch,
 ): Promise<LiveKitCredentials> => {
+  const validatedTarget = validateVoiceTarget(target);
   const response = await fetcher("/api/platform/voice/token", {
     method: "POST",
     headers: {
       accept: "application/json",
       "content-type": "application/json",
     },
-    body: "{}",
+    body: JSON.stringify({
+      ...validatedTarget,
+      captureConsent: true,
+      textFallbackConsent: false,
+    }),
     cache: "no-store",
   });
   if (!response.ok) {

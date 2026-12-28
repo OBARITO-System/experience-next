@@ -24,7 +24,12 @@ test("voice gateway forwards the session cookie and rejects client identity", as
           "obarito_session=fixture-session-token-1234567890abcdef; other=ignored",
         "content-type": "application/json",
       },
-      body: "{}",
+      body: JSON.stringify({
+        conversationId: "conversation-123",
+        generationCreatedAt: 1734567890123,
+        captureConsent: true,
+        textFallbackConsent: false,
+      }),
     }),
     {
       path: ["voice", "token"],
@@ -50,6 +55,12 @@ test("voice gateway forwards the session cookie and rejects client identity", as
     "obarito_session=fixture-session-token-1234567890abcdef",
   );
   assert.equal(headers.get("authorization"), null);
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    conversationId: "conversation-123",
+    generationCreatedAt: 1734567890123,
+    captureConsent: true,
+    textFallbackConsent: false,
+  });
 });
 
 test("voice gateway preserves authenticated private-resource failures", async () => {
@@ -60,7 +71,12 @@ test("voice gateway preserves authenticated private-resource failures", async ()
       headers: {
         cookie: "obarito_session=fixture-session-token-1234567890abcdef",
       },
-      body: "{}",
+      body: JSON.stringify({
+        conversationId: "conversation-123",
+        generationCreatedAt: 1734567890123,
+        captureConsent: true,
+        textFallbackConsent: false,
+      }),
     }),
     {
       path: ["voice", "token"],
@@ -92,7 +108,7 @@ test("voice gateway fails closed on paths outside the platform allowlist", async
   assert.equal(validatePlatformPath(["voice", "../token"]), false);
 });
 
-test("LiveKit credentials are requested and validated from the gateway", async () => {
+test("LiveKit credentials bind to the active conversation generation", async () => {
   const { requestLiveKitCredentials, validateLiveKitCredentials } =
     await import("../lib/voice-credentials.ts");
 
@@ -104,10 +120,32 @@ test("LiveKit credentials are requested and validated from the gateway", async (
     assert.equal(input, "/api/platform/voice/token");
     assert.equal(init.method, "POST");
     assert.equal(init.headers.accept, "application/json");
+    assert.deepEqual(JSON.parse(init.body), {
+      conversationId: "conversation-123",
+      generationCreatedAt: 1734567890123,
+      captureConsent: true,
+      textFallbackConsent: false,
+    });
     return Response.json(fixture);
   };
 
-  assert.deepEqual(await requestLiveKitCredentials(request), fixture);
+  assert.deepEqual(
+    await requestLiveKitCredentials(
+      {
+        conversationId: "conversation-123",
+        generationCreatedAt: 1734567890123,
+      },
+      request,
+    ),
+    fixture,
+  );
+  await assert.rejects(
+    requestLiveKitCredentials(
+      { conversationId: "", generationCreatedAt: -1 },
+      request,
+    ),
+    /active conversation generation/,
+  );
   assert.throws(
     () =>
       validateLiveKitCredentials({
@@ -122,9 +160,108 @@ test("LiveKit credentials are requested and validated from the gateway", async (
   );
 });
 
+test("voice worker lifecycle uses the canonical session identity", async () => {
+  const {
+    VoiceSessionRequestError,
+    dispatchVoiceSession,
+    isVoiceSessionAudioReady,
+    readVoiceSession,
+    stopVoiceSession,
+  } = await import("../lib/voice-session.ts");
+  const target = {
+    conversationId: "conversation-123",
+    generationCreatedAt: 1734567890123,
+  };
+  const base = {
+    schemaVersion: 1,
+    sessionId: "session-123",
+    conversationId: target.conversationId,
+    generationCreatedAt: target.generationCreatedAt,
+    revision: 1,
+    createdAt: "2026-12-28T00:00:00.000Z",
+    updatedAt: "2026-12-28T00:00:01.000Z",
+  };
+  const readiness = {
+    status: "ready",
+    room: "room-123",
+    workerIdentity: "worker-123",
+    dispatchAccepted: true,
+    roomJoined: true,
+    sttReady: true,
+    ttsReady: true,
+    modelReady: true,
+    heartbeatFresh: true,
+    heartbeatAt: 1734567890999,
+  };
+  const calls = [];
+  const fetcher = async (input, init = {}) => {
+    calls.push({ path: String(input), init });
+    if (input.endsWith("/dispatch")) {
+      return Response.json({ ...base, status: "accepted" });
+    }
+    if (input.endsWith("/stop")) {
+      return Response.json({
+        ...base,
+        status: "stopped",
+        generationStopped: true,
+      });
+    }
+    return Response.json({ ...base, status: "active", readiness });
+  };
+
+  await dispatchVoiceSession(target, fetcher);
+  const state = await readVoiceSession(target, fetcher);
+  assert.equal(isVoiceSessionAudioReady(state), true);
+  await stopVoiceSession(target, fetcher);
+  assert.deepEqual(
+    calls.map(({ path, init }) => ({
+      path,
+      method: init.method ?? "GET",
+      body: init.body,
+    })),
+    [
+      {
+        path: "/api/obarito/v1/voice/sessions/conversation-123/1734567890123/dispatch",
+        method: "POST",
+        body: undefined,
+      },
+      {
+        path: "/api/obarito/v1/voice/sessions/conversation-123/1734567890123",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        path: "/api/obarito/v1/voice/sessions/conversation-123/1734567890123/stop",
+        method: "POST",
+        body: undefined,
+      },
+    ],
+  );
+
+  await assert.rejects(
+    dispatchVoiceSession(target, async () =>
+      Response.json(
+        { error: { code: "VOICE_PROVIDER_UNAVAILABLE", type: "about:blank" } },
+        { status: 503 },
+      ),
+    ),
+    (error) =>
+      error instanceof VoiceSessionRequestError &&
+      error.status === 503 &&
+      error.code === "VOICE_PROVIDER_UNAVAILABLE",
+  );
+});
+
 test("production Knowledge proxy preserves anonymous and guest search", async () => {
-  const { proxyKnowledgeResource, resolveKnowledgeSession } =
-    await import("../lib/knowledge-gateway.ts");
+  const {
+    proxyKnowledgeResource,
+    publicKnowledgeSearchUrl,
+    resolveKnowledgeSession,
+  } = await import("../lib/knowledge-gateway.ts");
+  assert.equal(
+    publicKnowledgeSearchUrl("cobalt & nickel", "en-US", 500),
+    "/api/knowledge/v1/public/knowledge/search?q=cobalt+%26+nickel&language=en-US&limit=100",
+  );
   const calls = [];
   let sessionLoads = 0;
   const fetcher = async (input, init) => {

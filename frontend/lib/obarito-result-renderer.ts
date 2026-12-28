@@ -3,6 +3,22 @@ import { isObaritoResult, type ObaritoResult } from "./obarito-result.ts";
 
 const h = createElement;
 
+const actionState = (
+  result: ObaritoResult,
+  pendingApproval: boolean,
+  state: unknown,
+) => {
+  if (state === "pending" || state === "rejected" || state === "completed") {
+    return state;
+  }
+  if (pendingApproval) return "pending" as const;
+  if (result.status === "completed") return "completed" as const;
+  if (result.status === "failed" || result.status === "cancelled") {
+    return "rejected" as const;
+  }
+  return "unavailable" as const;
+};
+
 const ResultContent: FC<{ result: ObaritoResult }> = ({ result }) => {
   switch (result.kind) {
     case "text":
@@ -91,6 +107,19 @@ export const ObaritoResultView: FC<{ data: unknown }> = ({ data }) => {
           { className: "aui-ob-result-actions" },
           data.actions.map((action, index) => {
             const label = action.label ?? action.capability;
+            const state = actionState(
+              data,
+              action.pendingApproval,
+              action.metadata?.state,
+            );
+            const visibleState =
+              state === "pending"
+                ? "Pending approval"
+                : state === "completed"
+                  ? "Completed"
+                  : state === "rejected"
+                    ? "Rejected"
+                    : "Unavailable";
             return h(
               "li",
               { key: `${action.capability}:${index}` },
@@ -103,6 +132,14 @@ export const ObaritoResultView: FC<{ data: unknown }> = ({ data }) => {
                   "aria-label": `${label} is unavailable`,
                 },
                 label,
+              ),
+              h(
+                "span",
+                {
+                  className: "text-muted-foreground text-xs",
+                  "data-action-state": state,
+                },
+                visibleState,
               ),
               h(
                 "span",

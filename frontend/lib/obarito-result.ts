@@ -11,6 +11,7 @@ export type ObaritoActionDescriptor = {
   version: string | number;
   pendingApproval: boolean;
   label?: string;
+  metadata?: Record<string, unknown>;
 };
 
 type ObaritoResultBase = {
@@ -52,7 +53,13 @@ const RESULT_KEYS = [
   "status",
 ];
 const CITATION_KEYS = ["sourceId", "revisionId", "uri", "label", "attribution"];
-const ACTION_KEYS = ["capability", "version", "pendingApproval", "label"];
+const ACTION_KEYS = [
+  "capability",
+  "version",
+  "pendingApproval",
+  "label",
+  "metadata",
+];
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -108,7 +115,25 @@ const validAction = (value: unknown): value is ObaritoActionDescriptor => {
   ) {
     return false;
   }
-  return value.label === undefined || validText(value.label);
+  if (value.label !== undefined && !validText(value.label)) return false;
+  if (value.metadata === undefined) return true;
+  if (!object(value.metadata)) return false;
+  const state = value.metadata.state;
+  if (
+    state !== undefined &&
+    !["pending", "rejected", "completed"].includes(
+      typeof state === "string" ? state : "",
+    )
+  ) {
+    return false;
+  }
+  try {
+    return (
+      new TextEncoder().encode(JSON.stringify(value.metadata)).length <= 16_384
+    );
+  } catch {
+    return false;
+  }
 };
 
 const validStringList = (value: unknown, maxItems = 100): value is string[] =>
@@ -254,7 +279,7 @@ export function renderObaritoResult(result: ObaritoResult): string {
     body += result.actions
       .map(
         (action) =>
-          `- ${escapeMarkdown(action.label ?? action.capability)} (unavailable)`,
+          `- ${escapeMarkdown(action.label ?? action.capability)} (${action.pendingApproval ? "pending approval" : "unavailable"})`,
       )
       .join("\n");
   }
