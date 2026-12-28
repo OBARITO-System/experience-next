@@ -354,9 +354,117 @@ test("production Knowledge proxy preserves anonymous and guest search", async ()
 });
 
 test("private Knowledge paths retain strict route validation", async () => {
-  const { validateKnowledgePath } = await import("../lib/knowledge-gateway.ts");
+  const { resolveKnowledgeSession, validateKnowledgePath } =
+    await import("../lib/knowledge-gateway.ts");
 
   assert.equal(validateKnowledgePath(["v1", "entities", "private"]), true);
   assert.equal(validateKnowledgePath(["v1", "../private"]), false);
   assert.equal(validateKnowledgePath([]), false);
+  let sessionLoads = 0;
+  assert.equal(
+    await resolveKnowledgeSession(
+      ["v1", "knowledge", "contributions"],
+      undefined,
+      async () => {
+        sessionLoads += 1;
+        return undefined;
+      },
+    ),
+    undefined,
+  );
+  assert.equal(sessionLoads, 1);
+});
+
+test("authenticated Knowledge mutations use the Experience adapter paths", async () => {
+  const { proxyKnowledgeResource } =
+    await import("../lib/knowledge-gateway.ts");
+  const cases = [
+    {
+      path: ["v1", "knowledge", "contributions"],
+      expected: "/api/obarito/knowledge/contributions",
+      headers: { "idempotency-key": "fixture-idempotency-key" },
+    },
+    {
+      path: ["v1", "knowledge", "contributions", "prepare"],
+      expected: "/api/obarito/knowledge/contributions/prepare",
+      headers: { "idempotency-key": "fixture-prepare-key" },
+    },
+    {
+      path: ["v1", "knowledge", "contributions", "contribution-id", "consent"],
+      expected: "/api/obarito/knowledge/contributions/contribution-id/consent",
+      headers: { "idempotency-key": "fixture-consent-key" },
+    },
+    {
+      path: ["v1", "knowledge", "revisions", "revision-id", "reviews"],
+      expected: "/api/obarito/knowledge/revisions/revision-id/reviews",
+      headers: {
+        "idempotency-key": "fixture-review-key",
+        "if-match": '"4"',
+      },
+    },
+    {
+      path: ["v1", "knowledge", "publications", "publication-id", "withdraw"],
+      expected: "/api/obarito/knowledge/publications/publication-id/withdraw",
+      headers: {
+        "idempotency-key": "fixture-withdraw-key",
+        "if-match": '"7"',
+      },
+    },
+  ];
+
+  for (const fixture of cases) {
+    const calls = [];
+    const body = JSON.stringify({ fixture: fixture.expected });
+    const response = await proxyKnowledgeResource(
+      new Request(
+        `https://frontend.example/api/knowledge/${fixture.path.join("/")}?language=en&ignored=secret`,
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer client-controlled",
+            cookie:
+              "obarito_session=fixture-session-token-1234567890abcdef; other=ignored",
+            "content-type": "application/json",
+            ...fixture.headers,
+            "x-client-secret": "not-forwarded",
+          },
+          body,
+        },
+      ),
+      {
+        path: fixture.path,
+        session: "fixture-session-token-1234567890abcdef",
+        experienceUrl: "http://experience:3080",
+        fetcher: async (input, init) => {
+          calls.push({ input: String(input), init });
+          return Response.json({ ok: true });
+        },
+      },
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].input,
+      `http://experience:3080${fixture.expected}?language=en`,
+    );
+    assert.equal(calls[0].init.method, "POST");
+    assert.equal(calls[0].init.body, body);
+    const headers = new Headers(calls[0].init.headers);
+    assert.equal(
+      headers.get("cookie"),
+      "obarito_session=fixture-session-token-1234567890abcdef",
+    );
+    assert.equal(
+      headers.get("idempotency-key"),
+      fixture.headers["idempotency-key"],
+    );
+    if (fixture.headers["if-match"]) {
+      assert.equal(headers.get("if-match"), fixture.headers["if-match"]);
+    } else {
+      assert.equal(headers.get("if-match"), null);
+    }
+    assert.equal(headers.get("authorization"), null);
+    assert.equal(headers.get("x-client-secret"), null);
+  }
 });

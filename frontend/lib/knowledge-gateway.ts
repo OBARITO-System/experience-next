@@ -22,6 +22,9 @@ export const publicKnowledgeSearchUrl = (
 export const isPublicKnowledgePath = (path: readonly string[]) =>
   path[0] === "v1" && path[1] === "public";
 
+export const experienceKnowledgePath = (path: readonly string[]) =>
+  path[0] === "v1" && path[1] === "knowledge" ? path.slice(2) : path;
+
 export const resolveKnowledgeSession = (
   path: readonly string[],
   existingSession: string | undefined,
@@ -46,7 +49,7 @@ export const proxyKnowledgeResource = async (
     throw new Error("Invalid knowledge path.");
   }
   const upstreamUrl = new URL(
-    `/api/obarito/knowledge/${path.join("/")}`,
+    `/api/obarito/knowledge/${experienceKnowledgePath(path).join("/")}`,
     experienceUrl,
   );
   const requestUrl = new URL(request.url);
