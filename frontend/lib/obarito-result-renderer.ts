@@ -1,5 +1,9 @@
-import { createElement, type FC, type ReactNode } from "react";
+import { createElement, useState, type FC, type ReactNode } from "react";
 import { isObaritoResult, type ObaritoResult } from "./obarito-result.ts";
+import {
+  readPersonalAction,
+  requestPersonalAction,
+} from "./personal-actions.ts";
 
 const h = createElement;
 
@@ -17,6 +21,89 @@ const actionState = (
     return "rejected" as const;
   }
   return "unavailable" as const;
+};
+
+const ActionDescriptor: FC<{
+  action: NonNullable<ObaritoResult["actions"]>[number];
+  result: ObaritoResult;
+}> = ({ action, result }) => {
+  const proposal = action.pendingApproval
+    ? readPersonalAction(action.metadata)
+    : undefined;
+  const [submission, setSubmission] = useState<
+    "idle" | "pending" | "completed" | "rejected"
+  >("idle");
+  const label = action.label ?? action.capability;
+  const state =
+    submission === "idle"
+      ? actionState(result, action.pendingApproval, action.metadata?.state)
+      : submission;
+  const visibleState =
+    state === "pending"
+      ? "Pending approval"
+      : state === "completed"
+        ? "Completed"
+        : state === "rejected"
+          ? "Rejected"
+          : "Unavailable";
+  const confirm = async () => {
+    if (!proposal || submission !== "idle") return;
+    setSubmission("pending");
+    try {
+      const response = await requestPersonalAction(proposal);
+      if (!response.ok) {
+        setSubmission("rejected");
+        return;
+      }
+      const body: unknown = await response.json();
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        !("status" in body) ||
+        (body.status !== "accepted" && body.status !== "succeeded")
+      ) {
+        setSubmission("rejected");
+        return;
+      }
+      setSubmission(body.status === "succeeded" ? "completed" : "pending");
+    } catch {
+      setSubmission("rejected");
+    }
+  };
+  return h(
+    "li",
+    null,
+    h(
+      "button",
+      {
+        type: "button",
+        disabled: !proposal || submission !== "idle",
+        "aria-disabled": !proposal || submission !== "idle",
+        "aria-label": proposal
+          ? `${label}: confirm action`
+          : `${label} is unavailable`,
+        onClick: () => void confirm(),
+      },
+      label,
+    ),
+    h(
+      "span",
+      {
+        className: "text-muted-foreground text-xs",
+        "data-action-state": state,
+      },
+      visibleState,
+    ),
+    h(
+      "span",
+      { className: "sr-only" },
+      ` Version ${action.version}. ${
+        proposal
+          ? "Requires explicit user confirmation. The server owns execution."
+          : "No verified action envelope is available."
+      }`,
+    ),
+  );
 };
 
 const ResultContent: FC<{ result: ObaritoResult }> = ({ result }) => {
@@ -105,53 +192,13 @@ export const ObaritoResultView: FC<{ data: unknown }> = ({ data }) => {
         h(
           "ul",
           { className: "aui-ob-result-actions" },
-          data.actions.map((action, index) => {
-            const label = action.label ?? action.capability;
-            const state = actionState(
-              data,
-              action.pendingApproval,
-              action.metadata?.state,
-            );
-            const visibleState =
-              state === "pending"
-                ? "Pending approval"
-                : state === "completed"
-                  ? "Completed"
-                  : state === "rejected"
-                    ? "Rejected"
-                    : "Unavailable";
-            return h(
-              "li",
-              { key: `${action.capability}:${index}` },
-              h(
-                "button",
-                {
-                  type: "button",
-                  disabled: true,
-                  "aria-disabled": "true",
-                  "aria-label": `${label} is unavailable`,
-                },
-                label,
-              ),
-              h(
-                "span",
-                {
-                  className: "text-muted-foreground text-xs",
-                  "data-action-state": state,
-                },
-                visibleState,
-              ),
-              h(
-                "span",
-                { className: "sr-only" },
-                ` Version ${action.version}. ${
-                  action.pendingApproval
-                    ? "Requires server approval."
-                    : "No server action is available."
-                }`,
-              ),
-            );
-          }),
+          data.actions.map((action, index) =>
+            h(ActionDescriptor, {
+              key: `${action.capability}:${index}`,
+              action,
+              result: data,
+            }),
+          ),
         ),
       )
     : null;

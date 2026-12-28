@@ -216,6 +216,36 @@ test("unsupported actions remain disabled descriptors", async () => {
   );
 });
 
+test("verified pending actions require explicit gateway confirmation", async () => {
+  const { ObaritoResultView } =
+    await import("../lib/obarito-result-renderer.ts");
+  const html = renderToStaticMarkup(
+    createElement(ObaritoResultView, {
+      data: completeResult({
+        actions: [
+          {
+            capability: "task.create",
+            version: "1",
+            pendingApproval: true,
+            label: "Create follow-up",
+            metadata: {
+              state: "pending",
+              operationId: "01943e3a-1234-7abc-8def-0123456789ab",
+              operation: "task.create",
+              arguments: { title: "Follow up" },
+            },
+          },
+        ],
+      }),
+    }),
+  );
+
+  assert.match(html, /aria-label="Create follow-up: confirm action"/);
+  assert.doesNotMatch(html, /disabled=""/);
+  assert.match(html, /Requires explicit user confirmation/);
+  assert.doesNotMatch(html, /onclick=|href=|formaction=/i);
+});
+
 test("action descriptors expose only review states", async () => {
   const { ObaritoResultView } =
     await import("../lib/obarito-result-renderer.ts");
