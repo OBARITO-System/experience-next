@@ -1,0 +1,387 @@
+export type KnowledgeCitation = {
+  id: string;
+  title: string;
+  url: string | null;
+  snippet: string;
+  provenance: {
+    digest: string;
+    language: string;
+    licenseRef: string;
+  };
+};
+
+export type PublicKnowledgeResult = {
+  publicationId: string;
+  title: string;
+  snippet: string;
+  score: number;
+  entity: Record<string, unknown>;
+  claim: Record<string, unknown>;
+  citation: {
+    sourceId: string;
+    revisionId: string;
+    publicationId: string;
+    references: KnowledgeCitation[];
+  };
+  verification: Record<string, unknown>;
+  structuredData: Record<string, unknown>;
+  selection: {
+    entityId: string;
+    publicationId: string;
+    revisionId: string;
+  };
+};
+
+export type PublicKnowledgeSearch = {
+  items: PublicKnowledgeResult[];
+  nextCursor: string | null;
+};
+
+export type PublicKnowledgeAnswer = {
+  text: string;
+  citations: KnowledgeCitation[];
+  items: PublicKnowledgeResult[];
+};
+
+export type PublicKnowledgeComparison = {
+  subjects: Record<string, unknown>[];
+  selected?: unknown;
+  selection?: { entityId: string };
+  citations: KnowledgeCitation[];
+  facets?: Record<string, unknown>;
+};
+
+export type PreparedKnowledgeContribution = {
+  id: string;
+  revisionId: string;
+  entityId: string;
+  state: "proposed";
+  ifMatch: string;
+};
+
+export type ContributorItem = {
+  id: string;
+  state: string;
+  title: string;
+  createdAt: string;
+  utilization: {
+    count: number;
+    eligible: number;
+    excluded: number;
+    held: number;
+  };
+};
+
+type Fetcher = (
+  input: string | URL | Request,
+  init?: RequestInit,
+) => Promise<Response>;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const text = (value: unknown) =>
+  typeof value === "string" && value.length <= 4096 ? value : undefined;
+
+const identity = (value: unknown) =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= 128 &&
+  /^[A-Za-z0-9._:-]+$/.test(value)
+    ? value
+    : undefined;
+
+const safeUrl = (value: unknown) => {
+  if (value === null) return null;
+  if (typeof value !== "string" || value.length > 4096) return;
+  try {
+    const url = new URL(value);
+    return !url.username &&
+      !url.password &&
+      (url.protocol === "https:" || url.protocol === "http:")
+      ? url.href
+      : undefined;
+  } catch {
+    return;
+  }
+};
+
+const readCitation = (value: unknown): KnowledgeCitation | undefined => {
+  if (!isRecord(value) || !isRecord(value.provenance)) return;
+  const id = text(value.id);
+  const title = text(value.title);
+  const url = safeUrl(value.url);
+  const snippet = text(value.snippet);
+  const digest = text(value.provenance.digest);
+  const language = text(value.provenance.language);
+  const licenseRef = text(value.provenance.licenseRef);
+  if (
+    !id ||
+    title === undefined ||
+    url === undefined ||
+    snippet === undefined ||
+    !digest ||
+    language === undefined ||
+    licenseRef === undefined
+  ) {
+    return;
+  }
+  return {
+    id,
+    title,
+    url,
+    snippet,
+    provenance: { digest, language, licenseRef },
+  };
+};
+
+const readCitations = (value: unknown) => {
+  if (!Array.isArray(value) || value.length > 100) return;
+  const citations = value.map(readCitation);
+  return citations.every(
+    (citation): citation is KnowledgeCitation => citation !== undefined,
+  )
+    ? citations
+    : undefined;
+};
+
+const readPublicResult = (
+  value: unknown,
+): PublicKnowledgeResult | undefined => {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.entity) ||
+    !isRecord(value.claim) ||
+    !isRecord(value.citation) ||
+    !isRecord(value.verification) ||
+    !isRecord(value.structuredData) ||
+    !isRecord(value.selection)
+  ) {
+    return;
+  }
+  const publicationId = identity(value.publicationId);
+  const title = text(value.title);
+  const snippet = text(value.snippet);
+  const sourceId = identity(value.citation.sourceId);
+  const revisionId = identity(value.citation.revisionId);
+  const citationPublicationId = identity(value.citation.publicationId);
+  const references = readCitations(value.citation.references);
+  const entityId = identity(value.selection.entityId);
+  const selectionPublicationId = identity(value.selection.publicationId);
+  const selectionRevisionId = identity(value.selection.revisionId);
+  if (
+    !publicationId ||
+    title === undefined ||
+    snippet === undefined ||
+    typeof value.score !== "number" ||
+    !Number.isFinite(value.score) ||
+    !sourceId ||
+    !revisionId ||
+    !citationPublicationId ||
+    !references ||
+    !entityId ||
+    !selectionPublicationId ||
+    !selectionRevisionId
+  ) {
+    return;
+  }
+  return {
+    publicationId,
+    title,
+    snippet,
+    score: value.score,
+    entity: value.entity,
+    claim: value.claim,
+    citation: {
+      sourceId,
+      revisionId,
+      publicationId: citationPublicationId,
+      references,
+    },
+    verification: value.verification,
+    structuredData: value.structuredData,
+    selection: {
+      entityId,
+      publicationId: selectionPublicationId,
+      revisionId: selectionRevisionId,
+    },
+  };
+};
+
+const readResults = (value: unknown) => {
+  if (!Array.isArray(value) || value.length > 100) return;
+  const items = value.map(readPublicResult);
+  return items.every(
+    (item): item is PublicKnowledgeResult => item !== undefined,
+  )
+    ? items
+    : undefined;
+};
+
+export const readPublicKnowledgeSearch = (
+  value: unknown,
+): PublicKnowledgeSearch | undefined => {
+  if (!isRecord(value)) return;
+  const items = readResults(value.items);
+  if (
+    !items ||
+    (value.nextCursor !== null && typeof value.nextCursor !== "string")
+  ) {
+    return;
+  }
+  return {
+    items,
+    nextCursor: value.nextCursor as string | null,
+  };
+};
+
+export const readPublicKnowledgeAnswer = (
+  value: unknown,
+): PublicKnowledgeAnswer | undefined => {
+  if (!isRecord(value)) return;
+  const answer = text(value.text);
+  const citations = readCitations(value.citations);
+  const items = readResults(value.items);
+  if (answer === undefined || !citations || !items) return;
+  return { text: answer, citations, items };
+};
+
+export const readPublicKnowledgeComparison = (
+  value: unknown,
+): PublicKnowledgeComparison | undefined => {
+  if (!isRecord(value) || !Array.isArray(value.subjects)) return;
+  const subjects = value.subjects.filter(isRecord);
+  if (subjects.length !== value.subjects.length || subjects.length > 10) return;
+  const citations = readCitations(value.citations) ?? [];
+  const selectionEntityId = isRecord(value.selection)
+    ? identity(value.selection.entityId)
+    : undefined;
+  if (value.selection !== undefined && !selectionEntityId) return;
+  return {
+    subjects,
+    ...(value.selected !== undefined ? { selected: value.selected } : {}),
+    ...(selectionEntityId
+      ? { selection: { entityId: selectionEntityId } }
+      : {}),
+    citations,
+    ...(isRecord(value.facets) ? { facets: value.facets } : {}),
+  };
+};
+
+export const requestPublicKnowledgeAnswer = (
+  query: string,
+  language: string,
+  fetcher: Fetcher = fetch,
+) =>
+  fetcher("/api/knowledge/v1/public/knowledge/answer", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      query: query.trim().slice(0, 500),
+      language: language.trim().slice(0, 35) || "en",
+      limit: 5,
+    }),
+  });
+
+export const requestPublicKnowledgeComparison = (
+  entityIds: readonly string[],
+  selectedEntityId: string | undefined,
+  language: string,
+  fetcher: Fetcher = fetch,
+) =>
+  fetcher("/api/knowledge/v1/public/knowledge/compare", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      entityIds: entityIds.slice(0, 10),
+      ...(selectedEntityId ? { selectedEntityId } : {}),
+      language: language.trim().slice(0, 35) || "en",
+    }),
+  });
+
+export const readPreparedKnowledgeContribution = (
+  value: unknown,
+): PreparedKnowledgeContribution | undefined => {
+  if (
+    !isRecord(value) ||
+    value.state !== "proposed" ||
+    !isRecord(value.contribution) ||
+    !isRecord(value.nextAction)
+  ) {
+    return;
+  }
+  const id = identity(value.contribution.id);
+  const revisionId = identity(value.contribution.revisionId);
+  const entityId = identity(value.contribution.entityId);
+  const ifMatch = text(value.nextAction.ifMatch);
+  const nextType = text(value.nextAction.type);
+  const nextRevisionId = identity(value.nextAction.revisionId);
+  if (
+    !id ||
+    !revisionId ||
+    !entityId ||
+    !ifMatch ||
+    !nextType ||
+    !nextRevisionId ||
+    nextRevisionId !== revisionId ||
+    !isRecord(value.consent) ||
+    value.consent.state !== "not_granted" ||
+    value.consent.requiredForPublic !== true ||
+    value.contribution.state !== "proposed"
+  ) {
+    return;
+  }
+  return { id, revisionId, entityId, state: "proposed", ifMatch };
+};
+
+export const readContributorItems = (value: unknown) => {
+  if (!isRecord(value) || !Array.isArray(value.items)) return;
+  const items = value.items.map((item): ContributorItem | undefined => {
+    const id = isRecord(item) ? identity(item.id) : undefined;
+    if (
+      !isRecord(item) ||
+      !id ||
+      !isRecord(item.entity) ||
+      !isRecord(item.utilization)
+    ) {
+      return;
+    }
+    const utilization = item.utilization;
+    if (
+      typeof item.createdAt !== "string" ||
+      typeof utilization.count !== "number" ||
+      typeof utilization.eligible !== "number" ||
+      typeof utilization.excluded !== "number" ||
+      typeof utilization.held !== "number"
+    ) {
+      return;
+    }
+    const title =
+      text(item.entity.label) ??
+      text(item.entity.name) ??
+      text(item.entity.title) ??
+      `Contribution ${id}`;
+    const consentState = isRecord(item.consent)
+      ? text(item.consent.state)
+      : undefined;
+    const correctionState = isRecord(item.correction)
+      ? text(item.correction.state)
+      : undefined;
+    const state = consentState ?? correctionState ?? "proposed";
+    return {
+      id,
+      state,
+      title,
+      createdAt: item.createdAt,
+      utilization: {
+        count: utilization.count,
+        eligible: utilization.eligible,
+        excluded: utilization.excluded,
+        held: utilization.held,
+      },
+    };
+  });
+  return items.every((item): item is ContributorItem => item !== undefined)
+    ? items
+    : undefined;
+};

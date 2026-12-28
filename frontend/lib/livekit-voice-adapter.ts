@@ -103,7 +103,7 @@ export class LiveKitVoiceAdapter implements RealtimeVoiceAdapter {
         element.style.display = "none";
         document.body.appendChild(element);
         attachedAudioElements.add(element);
-        update({ audio: "speaking", worker: "ready" });
+        update({ audio: "speaking" });
         void element.play().catch((error: unknown) => {
           if (session.isDisposed() || disconnected) return;
           update({ audio: "interrupted" });
@@ -158,7 +158,7 @@ export class LiveKitVoiceAdapter implements RealtimeVoiceAdapter {
       room.on(RoomEvent.ParticipantConnected, (participant) => {
         if (disconnected || session.isDisposed()) return;
         if (participant.kind === ParticipantKind.AGENT) {
-          update({ worker: "ready" });
+          update({ worker: "joining" });
         }
       });
       room.on(RoomEvent.Reconnecting, () => {

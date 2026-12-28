@@ -197,7 +197,11 @@ test("voice worker lifecycle uses the canonical session identity", async () => {
   const fetcher = async (input, init = {}) => {
     calls.push({ path: String(input), init });
     if (input.endsWith("/dispatch")) {
-      return Response.json({ ...base, status: "accepted" });
+      return Response.json({
+        ...base,
+        status: "active",
+        dispatchStatus: "accepted",
+      });
     }
     if (input.endsWith("/stop")) {
       return Response.json({
@@ -250,6 +254,14 @@ test("voice worker lifecycle uses the canonical session identity", async () => {
       error.status === 503 &&
       error.code === "VOICE_PROVIDER_UNAVAILABLE",
   );
+  await assert.rejects(
+    dispatchVoiceSession(target, async () =>
+      Response.json({ ...base, status: "accepted" }),
+    ),
+    (error) =>
+      error instanceof VoiceSessionRequestError &&
+      error.code === "VOICE_RESPONSE_INVALID",
+  );
 });
 
 test("production Knowledge proxy preserves anonymous and guest search", async () => {
@@ -260,7 +272,7 @@ test("production Knowledge proxy preserves anonymous and guest search", async ()
   } = await import("../lib/knowledge-gateway.ts");
   assert.equal(
     publicKnowledgeSearchUrl("cobalt & nickel", "en-US", 500),
-    "/api/knowledge/v1/public/knowledge/search?q=cobalt+%26+nickel&language=en-US&limit=100",
+    "/api/knowledge/v1/public/knowledge/search?q=cobalt+%26+nickel&language=en-US&limit=50",
   );
   const calls = [];
   let sessionLoads = 0;

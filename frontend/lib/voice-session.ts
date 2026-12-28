@@ -93,7 +93,7 @@ export const dispatchVoiceSession = async (
   if (!response.ok) return throwResponseError(response);
   const body: unknown = await response.json();
   const base = readBase(body, target);
-  if (!base || base.status !== "accepted") {
+  if (!base || !isRecord(body) || body.dispatchStatus !== "accepted") {
     throw new VoiceSessionRequestError(
       response.status,
       "VOICE_RESPONSE_INVALID",

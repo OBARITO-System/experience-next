@@ -12,9 +12,9 @@ export const publicKnowledgeSearchUrl = (
   limit = 10,
 ) => {
   const params = new URLSearchParams({
-    q: query.trim(),
+    q: query.trim().slice(0, 500),
     language: language.trim().slice(0, 35) || "en",
-    limit: String(Math.min(100, Math.max(1, Math.trunc(limit)))),
+    limit: String(Math.min(50, Math.max(1, Math.trunc(limit)))),
   });
   return `/api/knowledge/v1/public/knowledge/search?${params.toString()}`;
 };

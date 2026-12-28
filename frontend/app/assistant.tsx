@@ -31,6 +31,20 @@ import {
 } from "@/lib/conversation-engine";
 import { serializeThreadMessages } from "@/lib/conversation-context";
 import { publicChatError } from "@/lib/chat-error";
+import {
+  readContributorItems,
+  readPreparedKnowledgeContribution,
+  readPublicKnowledgeAnswer,
+  readPublicKnowledgeComparison,
+  readPublicKnowledgeSearch,
+  requestPublicKnowledgeAnswer,
+  requestPublicKnowledgeComparison,
+  type ContributorItem,
+  type PreparedKnowledgeContribution,
+  type PublicKnowledgeAnswer,
+  type PublicKnowledgeComparison,
+  type PublicKnowledgeResult,
+} from "@/lib/knowledge-client";
 import { publicKnowledgeSearchUrl } from "@/lib/knowledge-gateway";
 import { LiveKitVoiceAdapter } from "@/lib/livekit-voice-adapter";
 import { requestLiveKitCredentials } from "@/lib/voice-credentials";
@@ -55,32 +69,26 @@ const apiUrl = (path: string) => {
   return path;
 };
 
+const escapeKnowledgeMarkdown = (value: string) =>
+  value.replace(/([\\`*_[\]<>#|])/g, "\\$1").replace(/\r?\n/g, " ");
+
 const formatKnowledgeResults = (body: unknown) => {
-  const record = body as {
-    items?: Array<Record<string, unknown>>;
-  };
-  const items = Array.isArray(record.items) ? record.items : [];
-  if (items.length === 0) {
+  const search = readPublicKnowledgeSearch(body);
+  if (!search) return "Knowledge returned an invalid public result.";
+  if (search.items.length === 0) {
     return "No public knowledge matches were returned.";
   }
   return [
     "### Public knowledge",
-    ...items.slice(0, 10).map((item, index) => {
-      const title =
-        typeof item.title === "string"
-          ? item.title
-          : typeof item.label === "string"
-            ? item.label
-            : `Result ${index + 1}`;
-      const snippet =
-        typeof item.snippet === "string"
-          ? item.snippet
-          : typeof item.summary === "string"
-            ? item.summary
-            : "";
-      const source =
-        typeof item.sourceId === "string" ? `Source: ${item.sourceId}` : "";
-      return `- **${title}**${snippet ? ` — ${snippet}` : ""}${source ? `\n  ${source}` : ""}`;
+    ...search.items.slice(0, 10).map((item) => {
+      const references = item.citation.references
+        .map((citation) =>
+          citation.url
+            ? `[${escapeKnowledgeMarkdown(citation.title)}](<${citation.url}>)`
+            : `${escapeKnowledgeMarkdown(citation.title)} (${escapeKnowledgeMarkdown(citation.id)})`,
+        )
+        .join(", ");
+      return `- **${escapeKnowledgeMarkdown(item.title)}** — ${escapeKnowledgeMarkdown(item.snippet)}${references ? `\n  Sources: ${references}` : ""}`;
     }),
   ].join("\n");
 };
@@ -636,6 +644,161 @@ const VoiceControl: FC = () => {
   );
 };
 
+const KnowledgeCitationList: FC<{
+  citations: PublicKnowledgeAnswer["citations"];
+}> = ({ citations }) => {
+  if (citations.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-1 text-xs text-[#71545e]">
+      {citations.map((citation) => (
+        <li key={citation.id}>
+          {citation.url ? (
+            <a
+              href={citation.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2"
+            >
+              {citation.title}
+            </a>
+          ) : (
+            <span>{citation.title}</span>
+          )}
+          {citation.snippet ? ` — ${citation.snippet}` : ""}
+          <span className="block">
+            {citation.provenance.licenseRef} · {citation.provenance.language} ·{" "}
+            {citation.provenance.digest}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+};
+
+const verificationLabel = (value: unknown) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const record = value as Record<string, unknown>;
+  const status = record.status;
+  return status === "reviewed"
+    ? "Reviewed"
+    : status === "unverified"
+      ? "Unverified"
+      : undefined;
+};
+
+const KnowledgeResultCard: FC<{
+  item: PublicKnowledgeResult;
+  compareSelected: boolean;
+  primarySelected: boolean;
+  onCompareChange: (selected: boolean) => void;
+  onPrimary: () => void;
+}> = ({
+  item,
+  compareSelected,
+  primarySelected,
+  onCompareChange,
+  onPrimary,
+}) => {
+  const verification = item.verification;
+  const business = verificationLabel(verification.business);
+  const geographic = verificationLabel(verification.geographic);
+  return (
+    <article className="rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h4 className="font-semibold text-[#3d1824]">{item.title}</h4>
+          <p className="mt-1 text-sm text-[#71545e]">{item.snippet}</p>
+        </div>
+        <label className="flex shrink-0 items-center gap-2 text-xs text-[#71545e]">
+          <input
+            type="checkbox"
+            checked={compareSelected}
+            onChange={(event) => onCompareChange(event.target.checked)}
+          />
+          Compare
+        </label>
+      </div>
+      {(business || geographic) && (
+        <p className="mt-2 text-xs text-[#8d6874]">
+          {business ? `Business verification: ${business}.` : ""}
+          {geographic
+            ? `${business ? " " : ""}Geographic verification: ${geographic}.`
+            : ""}
+        </p>
+      )}
+      <label className="mt-2 flex items-center gap-2 text-xs text-[#71545e]">
+        <input
+          type="radio"
+          name="knowledge-primary"
+          checked={primarySelected}
+          onChange={onPrimary}
+          disabled={!compareSelected}
+        />
+        Preferred result for this comparison
+      </label>
+      <KnowledgeCitationList citations={item.citation.references} />
+      <details className="mt-2 text-xs text-[#71545e]">
+        <summary className="cursor-pointer">Structured data</summary>
+        <pre className="mt-2 overflow-x-auto rounded-lg bg-white p-2 whitespace-pre-wrap">
+          {JSON.stringify(item.structuredData, null, 2)}
+        </pre>
+      </details>
+    </article>
+  );
+};
+
+const comparisonSubjectTitle = (subject: Record<string, unknown>) => {
+  if (typeof subject.title === "string") return subject.title;
+  const entity = subject.entity;
+  if (entity && typeof entity === "object" && !Array.isArray(entity)) {
+    const record = entity as Record<string, unknown>;
+    for (const key of ["label", "name", "title"] as const) {
+      if (typeof record[key] === "string") return record[key];
+    }
+  }
+  return typeof subject.entityId === "string"
+    ? subject.entityId
+    : "Knowledge subject";
+};
+
+const KnowledgeComparisonView: FC<{
+  comparison: PublicKnowledgeComparison;
+}> = ({ comparison }) => (
+  <section className="mt-3 space-y-3" aria-label="Knowledge comparison">
+    {comparison.subjects.map((subject, index) => (
+      <article
+        key={`${comparisonSubjectTitle(subject)}:${index}`}
+        className="rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3"
+      >
+        <h4 className="font-semibold">{comparisonSubjectTitle(subject)}</h4>
+        {comparison.selection?.entityId === subject.entityId && (
+          <p className="text-xs font-medium text-[#7d1f3b]">Selected</p>
+        )}
+        {typeof subject.snippet === "string" && (
+          <p className="mt-1 text-sm text-[#71545e]">{subject.snippet}</p>
+        )}
+        {subject.facets !== undefined && (
+          <details className="mt-2 text-xs text-[#71545e]">
+            <summary className="cursor-pointer">Grounded facets</summary>
+            <pre className="mt-2 overflow-x-auto rounded-lg bg-white p-2 whitespace-pre-wrap">
+              {JSON.stringify(subject.facets, null, 2)}
+            </pre>
+          </details>
+        )}
+      </article>
+    ))}
+    {comparison.facets && (
+      <details className="text-xs text-[#71545e]">
+        <summary className="cursor-pointer">Comparison facets</summary>
+        <pre className="mt-2 overflow-x-auto rounded-lg bg-white p-2 whitespace-pre-wrap">
+          {JSON.stringify(comparison.facets, null, 2)}
+        </pre>
+      </details>
+    )}
+    <KnowledgeCitationList citations={comparison.citations} />
+  </section>
+);
+
 const LivingServicesPanel: FC<{
   open: boolean;
   tab: "Knowledge" | "Economy" | "Personal" | "Workspace";
@@ -647,15 +810,23 @@ const LivingServicesPanel: FC<{
   const [error, setError] = useState("");
   const [data, setData] = useState<unknown>(null);
   const [search, setSearch] = useState("");
-  const [searchResults, setSearchResults] = useState<unknown>(null);
+  const [searchResults, setSearchResults] = useState<
+    PublicKnowledgeResult[] | undefined
+  >();
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState<PublicKnowledgeAnswer>();
+  const [comparisonEntityIds, setComparisonEntityIds] = useState<string[]>([]);
+  const [comparisonPrimaryId, setComparisonPrimaryId] = useState<string>();
+  const [comparison, setComparison] = useState<PublicKnowledgeComparison>();
   const [contributionTitle, setContributionTitle] = useState("");
   const [contributionText, setContributionText] = useState("");
   const [publicationConsent, setPublicationConsent] = useState(false);
   const [submission, setSubmission] = useState("");
-  const [contributionProposal, setContributionProposal] = useState<{
-    title: string;
-    text: string;
-  }>();
+  const [contributionProposal, setContributionProposal] = useState<
+    PreparedKnowledgeContribution & { title: string; text: string }
+  >();
+  const [contributionConsented, setContributionConsented] = useState(false);
+  const [contributors, setContributors] = useState<ContributorItem[]>();
 
   useEffect(() => {
     if (!open) return;
@@ -704,7 +875,10 @@ const LivingServicesPanel: FC<{
     if (!search.trim()) return;
     setLoading(true);
     setError("");
-    setSearchResults(null);
+    setSearchResults(undefined);
+    setComparison(undefined);
+    setComparisonEntityIds([]);
+    setComparisonPrimaryId(undefined);
     try {
       const response = await fetch(
         apiUrl(
@@ -722,7 +896,12 @@ const LivingServicesPanel: FC<{
             : `Search failed (${response.status})`,
         );
       } else {
-        setSearchResults(body);
+        const result = readPublicKnowledgeSearch(body);
+        if (!result) {
+          setError("Knowledge search returned an invalid response.");
+        } else {
+          setSearchResults(result.items);
+        }
       }
     } catch {
       setError("Knowledge search is unavailable.");
@@ -731,19 +910,194 @@ const LivingServicesPanel: FC<{
     }
   };
 
-  const prepareContribution = () => {
+  const runAnswer = async () => {
+    if (!question.trim()) return;
+    setLoading(true);
+    setError("");
+    setAnswer(undefined);
+    try {
+      const response = await requestPublicKnowledgeAnswer(
+        question,
+        navigator.language || "en",
+      );
+      const body = await response.json();
+      const result = response.ok ? readPublicKnowledgeAnswer(body) : undefined;
+      if (!result) {
+        setError(
+          typeof body.code === "string"
+            ? body.code
+            : `Knowledge answer failed (${response.status})`,
+        );
+      } else {
+        setAnswer(result);
+      }
+    } catch {
+      setError("Knowledge answer is unavailable.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const runComparison = async () => {
+    if (comparisonEntityIds.length < 2) return;
+    setLoading(true);
+    setError("");
+    setComparison(undefined);
+    try {
+      const response = await requestPublicKnowledgeComparison(
+        comparisonEntityIds,
+        comparisonPrimaryId,
+        navigator.language || "en",
+      );
+      const body = await response.json();
+      const result = response.ok
+        ? readPublicKnowledgeComparison(body)
+        : undefined;
+      if (!result) {
+        setError(
+          typeof body.code === "string"
+            ? body.code
+            : `Knowledge comparison failed (${response.status})`,
+        );
+      } else {
+        setComparison(result);
+      }
+    } catch {
+      setError("Knowledge comparison is unavailable.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const prepareContribution = async () => {
     if (!contributionTitle.trim() || !contributionText.trim()) {
       setSubmission("Title and information are required.");
       return;
     }
-    setContributionProposal({
-      title: contributionTitle.trim(),
-      text: contributionText.trim(),
-    });
+    setLoading(true);
+    setError("");
+    setContributionProposal(undefined);
+    setContributionConsented(false);
     setPublicationConsent(false);
-    setSubmission(
-      "Proposal prepared locally. Nothing has been published or sent.",
-    );
+    const title = contributionTitle.trim();
+    const text = contributionText.trim();
+    try {
+      const response = await fetch(
+        apiUrl("/api/knowledge/v1/knowledge/contributions/prepare"),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": crypto.randomUUID(),
+          },
+          body: JSON.stringify({
+            kind: "service",
+            label: title,
+            aliases: [],
+            language: navigator.language?.slice(0, 35) || "en",
+            predicate: title,
+            value: text,
+            attribution: "Contributed through OBARITO",
+            rights: {
+              retrieve: true,
+              redistribute: false,
+              commercialize: false,
+              train: false,
+              publicAuthorized: false,
+            },
+            query: title.slice(0, 500),
+          }),
+        },
+      );
+      const body = await response.json();
+      const proposal = response.ok
+        ? readPreparedKnowledgeContribution(body)
+        : undefined;
+      if (!proposal) {
+        setSubmission(
+          typeof body.code === "string"
+            ? body.code
+            : `Contribution proposal failed (${response.status})`,
+        );
+      } else {
+        setContributionProposal({ ...proposal, title, text });
+        setSubmission(
+          "Proposal prepared for review. Publication consent has not been granted.",
+        );
+      }
+    } catch {
+      setSubmission("Contribution proposal is unavailable.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const grantPublicationConsent = async () => {
+    if (!contributionProposal || !publicationConsent) return;
+    setLoading(true);
+    setSubmission("");
+    try {
+      const response = await fetch(
+        apiUrl(
+          `/api/knowledge/v1/knowledge/contributions/${contributionProposal.id}/consent`,
+        ),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": crypto.randomUUID(),
+            "if-match": contributionProposal.ifMatch,
+          },
+          body: JSON.stringify({ publicRetrieval: true }),
+        },
+      );
+      const body = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        setSubmission(
+          typeof body?.code === "string"
+            ? body.code
+            : `Publication consent failed (${response.status})`,
+        );
+      } else {
+        setContributionConsented(true);
+        setPublicationConsent(false);
+        setSubmission(
+          "Publication consent recorded. Public availability remains subject to the review workflow.",
+        );
+      }
+    } catch {
+      setSubmission("Publication consent is unavailable.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadContributions = async () => {
+    setLoading(true);
+    setError("");
+    setContributors(undefined);
+    try {
+      const response = await fetch(
+        apiUrl(
+          "/api/knowledge/v1/knowledge/contributors/me/contributions?limit=25",
+        ),
+      );
+      const body = await response.json();
+      const items = response.ok ? readContributorItems(body) : undefined;
+      if (!items) {
+        setError(
+          typeof body.code === "string"
+            ? body.code
+            : `Contribution inspection failed (${response.status})`,
+        );
+      } else {
+        setContributors(items);
+      }
+    } catch {
+      setError("Contribution inspection is unavailable.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const tabs = ["Knowledge", "Economy", "Personal", "Workspace"] as const;
@@ -807,7 +1161,7 @@ const LivingServicesPanel: FC<{
           )}
           {activeTab === "Knowledge" && (
             <div className="space-y-6">
-              <div className="hidden sm:block">
+              <div>
                 <label className="mb-2 block text-sm font-medium">
                   Search public knowledge
                 </label>
@@ -829,36 +1183,94 @@ const LivingServicesPanel: FC<{
                     Search
                   </button>
                 </div>
-                {searchResults !== null &&
-                  (() => {
-                    const result = searchResults as {
-                      items?: unknown[];
-                    };
-                    const items = Array.isArray(result.items)
-                      ? result.items
-                      : [];
-                    if (items.length === 0) {
-                      return (
-                        <p className="mt-3 rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3 text-sm text-[#71545e]">
-                          No public knowledge matches were returned.
-                        </p>
-                      );
-                    }
-                    return (
-                      <div className="mt-3 space-y-2">
-                        {items.map((item, index) => (
-                          <div
-                            key={index}
-                            className="rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3"
-                          >
-                            <pre className="text-xs whitespace-pre-wrap">
-                              {JSON.stringify(item, null, 2)}
-                            </pre>
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })()}
+                {searchResults && (
+                  <div className="mt-3 space-y-2">
+                    {searchResults.length === 0 ? (
+                      <p className="rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3 text-sm text-[#71545e]">
+                        No public knowledge matches were returned.
+                      </p>
+                    ) : (
+                      searchResults.map((item) => (
+                        <KnowledgeResultCard
+                          key={`${item.publicationId}:${item.selection.revisionId}`}
+                          item={item}
+                          compareSelected={comparisonEntityIds.includes(
+                            item.selection.entityId,
+                          )}
+                          primarySelected={
+                            comparisonPrimaryId === item.selection.entityId
+                          }
+                          onCompareChange={(selected) => {
+                            const entityId = item.selection.entityId;
+                            setComparisonEntityIds((current) => {
+                              if (selected) {
+                                setComparisonPrimaryId(
+                                  (primary) => primary ?? entityId,
+                                );
+                                return current.includes(entityId) ||
+                                  current.length >= 10
+                                  ? current
+                                  : [...current, entityId];
+                              }
+                              setComparisonPrimaryId((primary) =>
+                                primary === entityId ? undefined : primary,
+                              );
+                              return current.filter((id) => id !== entityId);
+                            });
+                          }}
+                          onPrimary={() =>
+                            setComparisonPrimaryId(item.selection.entityId)
+                          }
+                        />
+                      ))
+                    )}
+                    {searchResults.length > 0 && (
+                      <button
+                        type="button"
+                        className="rounded-xl bg-[#7d1f3b] px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled={comparisonEntityIds.length < 2}
+                        onClick={() => void runComparison()}
+                      >
+                        Compare {comparisonEntityIds.length} selected
+                      </button>
+                    )}
+                    {comparison && (
+                      <KnowledgeComparisonView comparison={comparison} />
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="border-t border-[#ead8dd] pt-5">
+                <label className="mb-2 block text-sm font-medium">
+                  Ask a grounded public question
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={question}
+                    onChange={(event) => setQuestion(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void runAnswer();
+                    }}
+                    className="min-w-0 flex-1 rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                    placeholder="Ask about the available evidence"
+                  />
+                  <button
+                    type="button"
+                    className="rounded-xl bg-[#7d1f3b] px-4 py-2 text-sm font-semibold text-white"
+                    onClick={() => void runAnswer()}
+                  >
+                    Answer
+                  </button>
+                </div>
+                {answer && (
+                  <article
+                    className="mt-3 rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3"
+                    aria-label="Grounded answer"
+                  >
+                    <p className="text-sm whitespace-pre-wrap">{answer.text}</p>
+                    <KnowledgeCitationList citations={answer.citations} />
+                  </article>
+                )}
               </div>
               <div className="border-t border-[#ead8dd] pt-5">
                 <h3 className="text-sm font-semibold">Contribute knowledge</h3>
@@ -891,9 +1303,9 @@ const LivingServicesPanel: FC<{
                   </p>
                   <button
                     type="button"
-                    className="justify-self-start rounded-xl border border-[#d9adb9] px-3 py-2 text-sm font-semibold text-[#7d1f3b]"
+                    className="justify-self-start rounded-xl border border-[#d9adb9] px-3 py-2 text-sm font-semibold text-[#7d1f3b] disabled:cursor-not-allowed disabled:opacity-50"
                     disabled={accountName.startsWith("Guest")}
-                    onClick={prepareContribution}
+                    onClick={() => void prepareContribution()}
                   >
                     Prepare proposal
                   </button>
@@ -908,10 +1320,14 @@ const LivingServicesPanel: FC<{
                       <p className="text-sm whitespace-pre-wrap">
                         {contributionProposal.text}
                       </p>
+                      <p className="text-xs text-[#8d6874]">
+                        Revision {contributionProposal.revisionId}
+                      </p>
                       <label className="flex items-start gap-2 text-sm text-[#71545e]">
                         <input
                           type="checkbox"
                           checked={publicationConsent}
+                          disabled={contributionConsented}
                           onChange={(event) =>
                             setPublicationConsent(event.target.checked)
                           }
@@ -922,15 +1338,13 @@ const LivingServicesPanel: FC<{
                       <button
                         type="button"
                         className="rounded-xl border border-[#ead8dd] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-                        disabled={!publicationConsent}
-                        aria-disabled={!publicationConsent}
-                        onClick={() =>
-                          setSubmission(
-                            "Publication remains unavailable until a verified action is approved. No data was sent.",
-                          )
+                        disabled={!publicationConsent || contributionConsented}
+                        aria-disabled={
+                          !publicationConsent || contributionConsented
                         }
+                        onClick={() => void grantPublicationConsent()}
                       >
-                        Request publication
+                        Grant publication consent
                       </button>
                     </section>
                   )}
@@ -939,6 +1353,52 @@ const LivingServicesPanel: FC<{
                       {submission}
                     </p>
                   )}
+                  <button
+                    type="button"
+                    className="justify-self-start rounded-xl border border-[#ead8dd] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={accountName.startsWith("Guest")}
+                    onClick={() => void loadContributions()}
+                  >
+                    Inspect my contributions
+                  </button>
+                  {contributors && (
+                    <section
+                      className="space-y-2"
+                      aria-label="My contributions"
+                    >
+                      {contributors.length === 0 ? (
+                        <p className="text-sm text-[#71545e]">
+                          No contributions are available.
+                        </p>
+                      ) : (
+                        contributors.map((item) => (
+                          <article
+                            key={item.id}
+                            className="rounded-xl border border-[#ead8dd] p-3 text-sm"
+                          >
+                            <p className="font-semibold">{item.title}</p>
+                            <p className="text-[#71545e]">
+                              Status: {item.state}
+                            </p>
+                            <p className="text-xs text-[#8d6874]">
+                              Utilization: {item.utilization.count} total,{" "}
+                              {item.utilization.eligible} eligible,{" "}
+                              {item.utilization.excluded} excluded,{" "}
+                              {item.utilization.held} held.
+                            </p>
+                            <p className="text-xs text-[#8d6874]">
+                              {new Date(item.createdAt).toLocaleDateString()}
+                            </p>
+                          </article>
+                        ))
+                      )}
+                    </section>
+                  )}
+                  <p className="text-xs text-[#8d6874]">
+                    Correction and withdrawal remain unavailable until verified
+                    mutation actions are provided. No earnings are inferred from
+                    utilization counts.
+                  </p>
                 </div>
               </div>
             </div>
