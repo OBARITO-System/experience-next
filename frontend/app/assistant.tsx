@@ -528,8 +528,8 @@ const VoiceControl: FC = () => {
         : "Listening, microphone active";
   const readiness =
     clientState.transport === "connected"
-      ? `Transport connected. ${clientState.microphone === "ready" ? "Microphone ready." : `Microphone ${clientState.microphone}.`} Worker ${clientState.worker}. Audio ${clientState.audio}.`
-      : `Voice transport ${clientState.transport}. Worker ${clientState.worker}. Audio ${clientState.audio}.`;
+      ? `Transport connected. ${clientState.microphone === "ready" ? "Microphone ready." : `Microphone ${clientState.microphone}.`} Microphone track ${clientState.microphoneTrack}. Worker ${clientState.worker}. Audio ${clientState.audio}. Endpoint ${clientState.endpoint}. Interruption ${clientState.interruption}. Assistant audio tracks ${clientState.assistantAudioTracks}.`
+      : `Voice transport ${clientState.transport}. Worker ${clientState.worker}. Audio ${clientState.audio}. Endpoint ${clientState.endpoint}.`;
   const label = isStarting
     ? "Connecting voice transport and requesting microphone access"
     : isRunning
@@ -592,6 +592,16 @@ const VoiceControl: FC = () => {
       className="flex items-center gap-1"
       role="group"
       aria-label={`${label}. ${readiness}`}
+      data-voice-transport={clientState.transport}
+      data-voice-microphone={clientState.microphone}
+      data-voice-microphone-track={clientState.microphoneTrack}
+      data-voice-audio={clientState.audio}
+      data-voice-endpoint={clientState.endpoint}
+      data-voice-worker={clientState.worker}
+      data-voice-assistant-audio-tracks={clientState.assistantAudioTracks}
+      data-voice-microphone-bytes-sent={clientState.microphoneBytesSent}
+      data-voice-assistant-bytes-received={clientState.assistantBytesReceived}
+      data-voice-interruption={clientState.interruption}
     >
       <button
         type="button"

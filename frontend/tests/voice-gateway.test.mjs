@@ -160,6 +160,85 @@ test("LiveKit credentials bind to the active conversation generation", async () 
   );
 });
 
+test("voice interruption uses one canonical LiveKit request until an ACK arrives", async () => {
+  const {
+    PlaybackInterruptController,
+    VOICE_CONTROL_ACK_TOPIC,
+    VOICE_CONTROL_TOPIC,
+  } = await import("../lib/voice-control.ts");
+
+  const requestId = "interrupt-123";
+  const states = [];
+  const controller = new PlaybackInterruptController(
+    () => requestId,
+    (state) => states.push(state),
+  );
+  const request = controller.begin();
+
+  assert.deepEqual(request, {
+    schemaVersion: "1.0.0",
+    kind: "playback_interrupt",
+    requestId,
+  });
+  assert.equal(
+    JSON.stringify(request),
+    '{"schemaVersion":"1.0.0","kind":"playback_interrupt","requestId":"interrupt-123"}',
+  );
+  assert.equal(VOICE_CONTROL_TOPIC, "obarito.voice.control.v1");
+  assert.equal(VOICE_CONTROL_ACK_TOPIC, "obarito.voice.control.ack.v1");
+  assert.equal(controller.begin(), undefined);
+  assert.equal(controller.receive({ requestId }), undefined);
+  assert.equal(
+    controller.receive({
+      schemaVersion: "1.0.0",
+      kind: "playback_interrupt_ack",
+      requestId,
+      status: "rejected",
+      error: "worker_busy",
+    }),
+    "rejected",
+  );
+  assert.equal(controller.begin(), undefined);
+  controller.reset();
+  assert.deepEqual(controller.begin(), {
+    schemaVersion: "1.0.0",
+    kind: "playback_interrupt",
+    requestId,
+  });
+  assert.equal(
+    controller.receive({
+      schemaVersion: "1.0.0",
+      kind: "playback_interrupt_ack",
+      requestId: "different-request",
+      status: "interrupted",
+    }),
+    undefined,
+  );
+  assert.equal(
+    controller.receive({
+      schemaVersion: "1.0.0",
+      kind: "playback_interrupt_ack",
+      requestId,
+      status: "idle",
+    }),
+    "acknowledged",
+  );
+  assert.equal(controller.begin(), undefined);
+  controller.reset();
+  const failedRequest = controller.begin();
+  assert.equal(controller.fail(failedRequest.requestId), "failed");
+  assert.deepEqual(states, [
+    "sending",
+    "rejected",
+    "idle",
+    "sending",
+    "acknowledged",
+    "idle",
+    "sending",
+    "failed",
+  ]);
+});
+
 test("voice worker lifecycle uses the canonical session identity", async () => {
   const {
     VoiceSessionRequestError,
