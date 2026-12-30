@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-label="OBARITO">
+  <defs>
+    <linearGradient id="orbit" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0" stop-color="#8C0053"/>
+      <stop offset=".38" stop-color="#EF2182"/>
+      <stop offset=".65" stop-color="#FF6484"/>
+      <stop offset="1" stop-color="#FFC078"/>
+    </linearGradient>
+    <linearGradient id="pulse" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop stop-color="#D50A69"/>
+      <stop offset=".52" stop-color="#FF355C"/>
+      <stop offset="1" stop-color="#FF9366"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <g fill="none" stroke="url(#orbit)">
+      <circle cx="320" cy="320" r="287" stroke-width="20"/>
+      <circle cx="320" cy="320" r="233" stroke-width="12"/>
+      <circle cx="320" cy="320" r="180" stroke-width="9"/>
+      <circle cx="320" cy="320" r="128" stroke-width="8"/>
+    </g>
+    <circle cx="320" cy="320" r="78" fill="url(#pulse)"/>
+  </g>
+</svg>

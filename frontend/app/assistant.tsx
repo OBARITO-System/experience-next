@@ -2162,19 +2162,27 @@ export const Assistant = () => {
     };
   }, [presentation]);
 
+  const brand = (
+    <div className="flex items-center gap-2">
+      <img
+        src={apiUrl("/obarito/mark.svg")}
+        alt=""
+        className="size-7 shrink-0 object-contain sm:size-8"
+        aria-hidden="true"
+      />
+      <p className="text-xs font-semibold sm:text-sm tracking-[0.12em] text-[#5c1a2d]">
+        OBARITO
+      </p>
+    </div>
+  );
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       {presentation === "simple" ? (
         <main className="relative h-dvh overflow-hidden bg-[#fff9fb] text-[#3d1824]">
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_15%,rgba(238,176,195,0.38),transparent_28rem)]" />
           <header className="relative z-10 flex h-16 items-center justify-between px-4 sm:px-7">
-            <div className="flex items-center gap-3">
-              <img
-                src={apiUrl("/obarito/logo.svg")}
-                alt="OBARITO"
-                className="size-9 object-contain"
-              />
-            </div>
+            {brand}
             <div className="flex items-center gap-1 sm:gap-2">
               <button
                 type="button"
@@ -2241,17 +2249,7 @@ export const Assistant = () => {
               >
                 <PanelLeftIcon className="size-5" />
               </button>
-              <div className="flex items-center gap-2">
-                <img
-                  src={apiUrl("/obarito/logo.svg")}
-                  alt=""
-                  className="size-8 object-contain"
-                  aria-hidden="true"
-                />
-                <p className="text-sm font-semibold tracking-[0.12em] text-[#5c1a2d]">
-                  OBARITO
-                </p>
-              </div>
+              {brand}
             </div>
             <div className="flex items-center gap-2">
               <button
