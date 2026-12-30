@@ -128,7 +128,7 @@ test("public citation URLs and contribution consent actions fail closed", async 
         id: "contribution-1",
         revisionId: "revision-1",
         entityId: "entity-1",
-        state: "proposed",
+        state: "pending",
       },
       consent: {
         state: "not_granted",

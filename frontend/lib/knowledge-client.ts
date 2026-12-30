@@ -327,7 +327,8 @@ export const readPreparedKnowledgeContribution = (
     !isRecord(value.consent) ||
     value.consent.state !== "not_granted" ||
     value.consent.requiredForPublic !== true ||
-    value.contribution.state !== "proposed"
+    (value.contribution.state !== "proposed" &&
+      value.contribution.state !== "pending")
   ) {
     return;
   }
