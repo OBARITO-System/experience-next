@@ -1025,9 +1025,11 @@ const LivingServicesPanel: FC<{
         : undefined;
       if (!proposal) {
         setSubmission(
-          typeof body.code === "string"
-            ? body.code
-            : `Contribution proposal failed (${response.status})`,
+          body.code === "knowledge.proposal_duplicate"
+            ? "A matching proposal is already awaiting review. Inspect my contributions."
+            : typeof body.code === "string"
+              ? body.code
+              : `Contribution proposal failed (${response.status})`,
         );
       } else {
         setContributionProposal({ ...proposal, title, text });
