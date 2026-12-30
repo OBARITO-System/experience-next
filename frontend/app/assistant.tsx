@@ -356,6 +356,9 @@ const obaritoAdapter: ChatModelAdapter = {
     const generation = readGenerationStartHeaders(response.headers);
     if (remoteId && generation) {
       rememberConversationLink(remoteId, generation);
+      const canonicalUrl = new URL(window.location.href);
+      canonicalUrl.searchParams.set("conversation", generation.conversationId);
+      window.history.replaceState({}, "", canonicalUrl);
     }
     try {
       for await (const content of readConversationStream(
@@ -451,6 +454,16 @@ const createConversationThreadListAdapter = (
     };
   },
   async initialize(threadId) {
+    const canonical =
+      typeof window === "undefined"
+        ? undefined
+        : new URL(window.location.href).searchParams.get("conversation");
+    if (
+      typeof canonical === "string" &&
+      /^[A-Za-z0-9._:-]{1,128}$/.test(canonical)
+    ) {
+      return { remoteId: canonical };
+    }
     return { remoteId: provisionalConversationId(scope, threadId) };
   },
   async fetch(remoteId) {
@@ -1867,6 +1880,9 @@ const ConversationHistory: FC<{
   const [renameTitle, setRenameTitle] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const openConversation = async (conversationId: string) => {
+    const canonicalUrl = new URL(window.location.href);
+    canonicalUrl.searchParams.set("conversation", conversationId);
+    window.history.replaceState({}, "", canonicalUrl);
     await aui.threads.switchToThread(conversationId);
   };
   const renameConversation = async (item: ConversationSummary) => {
@@ -2005,6 +2021,9 @@ const NewConversationButton: FC = () => {
       type="button"
       className="flex w-full items-center gap-2 rounded-xl border border-[#d9adb9] bg-white px-3 py-2.5 text-sm font-semibold text-[#6f1d34] shadow-sm transition-colors hover:bg-[#fff7f9] focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
       onClick={() => {
+        const canonicalUrl = new URL(window.location.href);
+        canonicalUrl.searchParams.delete("conversation");
+        window.history.replaceState({}, "", canonicalUrl);
         void aui.threads.switchToNewThread();
       }}
     >
