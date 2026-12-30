@@ -3,7 +3,6 @@ import { sanitizeConversationMessages } from "../../../lib/conversation-context"
 import {
   abortGeneration,
   generationHeaders,
-  requestGenerationStream,
 } from "../../../lib/generation-transport";
 
 export const runtime = "nodejs";
@@ -317,28 +316,40 @@ export async function POST(request: NextRequest) {
     .reverse()
     .find((message) => message.role === "user");
   if (!lastUser) return jsonError(400, "INVALID_REQUEST");
-  let transport: Awaited<ReturnType<typeof requestGenerationStream>>;
-  try {
-    transport = await requestGenerationStream(fetch, {
-      origin: new URL(EXPERIENCE_URL).origin,
-      session: active.session,
-      endpoint: ENDPOINT,
-      model,
-      text: lastUser.content,
-      conversationId,
-      parentMessageId,
-      userMessageId: input.userMessageId,
-      signal: request.signal,
+  const directUrl = new URL(
+    "/api/obarito/v1/chat/completions",
+    EXPERIENCE_URL,
+  );
+  let session = active.session;
+  const directRequest = () =>
+    fetch(directUrl, {
+      method: "POST",
+      headers: {
+        accept: JSON_TYPE,
+        "content-type": JSON_TYPE,
+        cookie: `obarito_session=${session}`,
+        origin: new URL(EXPERIENCE_URL).origin,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        stream: false,
+        ...(conversationId !== "new" ? { conversationId } : {}),
+      }),
+      redirect: "error",
+      ...(request.signal ? { signal: request.signal } : {}),
     });
+
+  let direct: Response;
+  try {
+    direct = await directRequest();
   } catch {
     return request.signal.aborted
       ? new NextResponse(null, { status: 499 })
       : jsonError(503, "INFERENCE_UNAVAILABLE");
   }
-  if (
-    transport.kind === "error" &&
-    (transport.status === 401 || transport.status === 403)
-  ) {
+
+  if (direct.status === 401 || direct.status === 403) {
     let refreshed;
     try {
       refreshed = await refresh(request, active.session);
@@ -355,43 +366,70 @@ export async function POST(request: NextRequest) {
       session: refreshed.session,
       refreshResponse: refreshed.upstream,
     };
+    session = refreshed.session;
     try {
-      transport = await requestGenerationStream(fetch, {
-        origin: new URL(EXPERIENCE_URL).origin,
-        session: active.session,
-        endpoint: ENDPOINT,
-        model,
-        text: lastUser.content,
-        conversationId,
-        parentMessageId,
-        userMessageId: input.userMessageId,
-        signal: request.signal,
-      });
+      direct = await directRequest();
     } catch {
-      return jsonError(503, "INFERENCE_UNAVAILABLE");
+      return request.signal.aborted
+        ? new NextResponse(null, { status: 499 })
+        : jsonError(503, "INFERENCE_UNAVAILABLE");
     }
   }
-  if (transport.kind === "error") {
-    return jsonError(transport.status, transport.code);
-  }
-  const { generation, start, stream } = transport;
 
-  const response = new NextResponse(stream.body, {
+  if (!direct.ok) {
+    const body = await direct.json().catch(() => undefined);
+    return jsonError(
+      direct.status,
+      typeof body?.error?.code === "string"
+        ? body.error.code
+        : typeof body?.code === "string"
+          ? body.code
+          : "INFERENCE_UNAVAILABLE",
+    );
+  }
+
+  const result = await direct.json().catch(() => undefined);
+  if (!result || typeof result !== "object") {
+    return jsonError(502, "INFERENCE_RESPONSE_INVALID");
+  }
+
+  const canonicalConversationId =
+    conversationId === "new" ? crypto.randomUUID() : conversationId;
+  const generationCreatedAt = Date.now();
+  const responseMessageId = crypto.randomUUID();
+  const streamId = crypto.randomUUID();
+  const marker = Buffer.from(JSON.stringify(result)).toString("base64url");
+  const payload = JSON.stringify({
+    final: true,
+    responseMessage: {
+      messageId: responseMessageId,
+      conversationId: canonicalConversationId,
+      parentMessageId: parentMessageId ?? NO_PARENT,
+      isCreatedByUser: false,
+      sender: "OBARITO",
+      content: [
+        {
+          type: "text",
+          text: `\n\n<!--OBARITO_RESULT:${marker}-->`,
+        },
+      ],
+    },
+  });
+  const response = new NextResponse(`data: ${payload}\n\ndata: [DONE]\n\n`, {
     status: 200,
     headers: {
       "content-type": "text/event-stream",
       "cache-control": "no-cache, no-transform",
       "x-accel-buffering": "no",
-      "x-obarito-conversation-id": generation.conversationId,
-      "x-obarito-stream-id": generation.streamId,
-      "x-obarito-generation-created-at": String(generation.generationCreatedAt),
-      "x-obarito-response-message-id": generation.responseMessageId,
+      "x-obarito-conversation-id": canonicalConversationId,
+      "x-obarito-stream-id": streamId,
+      "x-obarito-generation-created-at": String(generationCreatedAt),
+      "x-obarito-response-message-id": responseMessageId,
     },
   });
   if (active.refreshResponse)
     copySessionCookie(response, active.refreshResponse);
-  copySessionCookie(response, start);
-  copySessionCookie(response, stream);
+  copySessionCookie(response, direct);
   return response;
 }
 
