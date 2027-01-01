@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+test("maps route uses the public Search provider without inference", async () => {
+  const page = await readFile(
+    new URL("../app/maps/maps-page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /PublicKnowledgeMapProvider/);
+  assert.match(page, /fixtureMapSearchProvider/);
+  assert.match(page, /Search visible map area/);
+  assert.match(page, /Accessible map results/);
+  assert.doesNotMatch(page, /\/api\/chat|generative|inference/i);
+});
+
+test("map canvas is interactive, keyboard-enabled and has an accessible list fallback", async () => {
+  const canvas = await readFile(
+    new URL("../components/maps/map-canvas.tsx", import.meta.url),
+    "utf8",
+  );
+  const page = await readFile(
+    new URL("../app/maps/maps-page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(canvas, /import\("leaflet"\)/);
+  assert.match(canvas, /keyboard: true/);
+  assert.match(canvas, /Restore center/);
+  assert.match(canvas, /clusterMapRecords/);
+  assert.match(page, /aria-label="Accessible map results"/);
+  assert.match(page, /requestAnimationFrame/);
+});
+
+test("maps route exposes privacy and distance semantics without remote tile misuse", async () => {
+  const page = await readFile(
+    new URL("../app/maps/maps-page.tsx", import.meta.url),
+    "utf8",
+  );
+  const canvas = await readFile(
+    new URL("../components/maps/map-canvas.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /Private location/);
+  assert.match(page, /straight-line geographic calculations/);
+  assert.match(page, /Routing, ETA, and turn-by-turn directions are unavailable/);
+  assert.doesNotMatch(canvas, /tileLayer|openstreetmap|tileUrl|fetch\(/i);
+});

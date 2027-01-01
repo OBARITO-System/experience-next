@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  boundingBoxForRadius,
+  centerOfBoundingBox,
+  clusterMapRecords,
+  containsCoordinate,
+  distanceKm,
+  filterMapRecords,
+  radiusForBoundingBox,
+} from "../lib/maps/geometry.ts";
+import { GeographicSearchIndex } from "../lib/maps/index.ts";
+import { FIXTURE_MAP_RECORDS } from "../lib/maps/fixtures.ts";
+import {
+  mapRecordFromPublicKnowledge,
+  PublicKnowledgeMapProvider,
+} from "../lib/maps/providers.ts";
+
+const publicResult = (overrides = {}) => ({
+  publicationId: "publication-1",
+  title: "Public pump service",
+  snippet: "A public business service.",
+  score: 0.8,
+  entity: { id: "entity-1" },
+  claim: { predicate: "pump repair" },
+  citation: {
+    sourceId: "source-1",
+    revisionId: "revision-1",
+    publicationId: "publication-1",
+    references: [],
+  },
+  verification: { status: "reviewed" },
+  structuredData: {
+    "@type": "LocalBusiness",
+    serviceType: "pump repair",
+    areaServed: ["Cumilla", "Laksam"],
+    geo: {
+      "@type": "GeoCoordinates",
+      latitude: 23.2427,
+      longitude: 91.1195,
+      publicRadiusMeters: 750,
+    },
+  },
+  selection: {
+    entityId: "entity-1",
+    publicationId: "publication-1",
+    revisionId: "revision-1",
+  },
+  ...overrides,
+});
+
+test("haversine distance is correct across the antimeridian", () => {
+  const distance = distanceKm(
+    { latitude: 0, longitude: 179.9 },
+    { latitude: 0, longitude: -179.9 },
+  );
+  assert.ok(distance > 22.2);
+  assert.ok(distance < 22.3);
+});
+
+test("bounding boxes include both sides of the antimeridian", () => {
+  const bbox = boundingBoxForRadius(
+    { latitude: 0, longitude: 179.99 },
+    5,
+  );
+  assert.ok(bbox.west > bbox.east);
+  assert.equal(
+    containsCoordinate(bbox, { latitude: 0, longitude: -179.99 }),
+    true,
+  );
+  assert.equal(containsCoordinate(bbox, { latitude: 0, longitude: 0 }), false);
+  const center = centerOfBoundingBox(bbox);
+  assert.ok(Math.abs(Math.abs(center.longitude) - 180) < 0.01);
+  assert.ok(radiusForBoundingBox(bbox) >= 5);
+});
+
+test("clustering keeps nearby antimeridian points in one cluster", () => {
+  const record = FIXTURE_MAP_RECORDS[0];
+  const [left, right] = [-179.99, 179.99].map((longitude, index) => ({
+    ...record,
+    id: `antimeridian-${index}`,
+    location: {
+      ...record.location,
+      coordinate: { latitude: 0, longitude },
+    },
+  }));
+  const clusters = clusterMapRecords([left, right], 5);
+  assert.equal(clusters.length, 1);
+  assert.ok(
+    Math.abs(Math.abs(clusters[0].coordinate.longitude) - 180) < 0.01,
+  );
+});
+
+test("map filtering obeys category, administrative area, radius and bbox", () => {
+  const matches = filterMapRecords(FIXTURE_MAP_RECORDS, {
+    category: "pump",
+    administrativeArea: "Laksam",
+    center: { latitude: 23.2427, longitude: 91.1195 },
+    radiusKm: 2,
+    sort: "distance",
+  });
+  assert.deepEqual(
+    matches.map((record) => record.id),
+    ["fixture-pump-north"],
+  );
+
+  const mapMatches = filterMapRecords(FIXTURE_MAP_RECORDS, {
+    bbox: {
+      north: 23.47,
+      south: 23.2,
+      east: 91.2,
+      west: 91.1,
+    },
+  });
+  assert.equal(
+    mapMatches.some((record) => record.id === "fixture-private-gate"),
+    false,
+  );
+});
+
+test("map clustering groups close records without exposing private locations", () => {
+  const clustered = clusterMapRecords(FIXTURE_MAP_RECORDS, 6);
+  assert.equal(
+    clustered.reduce((count, cluster) => count + cluster.records.length, 0),
+    2,
+  );
+  assert.ok(clustered.every((cluster) => cluster.records.length >= 1));
+  assert.equal(
+    clustered.some((cluster) =>
+      cluster.records.some((record) => record.location.visibility === "private"),
+    ),
+    false,
+  );
+});
+
+test("index applies corrected entities and removes withdrawn records", () => {
+  const index = new GeographicSearchIndex();
+  const original = FIXTURE_MAP_RECORDS[0];
+  const corrected = {
+    ...original,
+    revisionId: "fixture-pump-north-r3",
+    title: "Corrected pump repair cooperative (fictional fixture)",
+  };
+  index.replace([original, FIXTURE_MAP_RECORDS[1]]);
+  index.apply({
+    upsert: [corrected],
+    withdrawnIds: [FIXTURE_MAP_RECORDS[1].id],
+  });
+
+  assert.equal(index.snapshot().length, 1);
+  assert.equal(index.snapshot()[0].title, corrected.title);
+});
+
+test("public result conversion only promotes explicitly public map coordinates", () => {
+  const publicRecord = mapRecordFromPublicKnowledge(publicResult());
+  assert.deepEqual(publicRecord.location.coordinate, {
+    latitude: 23.2427,
+    longitude: 91.1195,
+  });
+  assert.equal(publicRecord.location.precision, "approximate");
+
+  const privateRecord = mapRecordFromPublicKnowledge(
+    publicResult({
+      structuredData: {
+        "@type": "LocalBusiness",
+        serviceType: "pump repair",
+        areaServed: [],
+        privateLatitude: 23.2427,
+        privateLongitude: 91.1195,
+      },
+    }),
+  );
+  assert.equal(privateRecord.location.visibility, "private");
+  assert.equal(privateRecord.location.coordinate, undefined);
+});
+
+test("public Search provider forwards authorized geographic filters", async () => {
+  const requests = [];
+  const provider = new PublicKnowledgeMapProvider(async (input) => {
+    requests.push(String(input));
+    return new Response(
+      JSON.stringify({ items: [publicResult()], nextCursor: null }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  });
+  await provider.search(
+    {
+      query: "pump repair",
+      language: "en",
+      category: "pump",
+      administrativeArea: "Laksam",
+      center: { latitude: 23.2427, longitude: 91.1195 },
+      radiusKm: 25,
+      sort: "distance",
+      limit: 50,
+      cursor: "cursor-2",
+    },
+    undefined,
+  );
+
+  const url = new URL(requests[0], "https://obarito.test");
+  assert.equal(
+    url.pathname,
+    "/api/knowledge/v1/public/knowledge/search",
+  );
+  assert.equal(url.searchParams.get("kind"), null);
+  assert.equal(url.searchParams.get("serviceType"), "pump");
+  assert.equal(url.searchParams.get("areaServed"), "Laksam");
+  assert.equal(url.searchParams.get("lat"), "23.2427");
+  assert.equal(url.searchParams.get("lon"), "91.1195");
+  assert.equal(url.searchParams.get("radiusKm"), "25");
+  assert.equal(url.searchParams.get("cursor"), "cursor-2");
+});
+
+test("business verification remains independent from location precision", () => {
+  const regionRecord = FIXTURE_MAP_RECORDS.find(
+    (record) => record.id === "fixture-river-electric",
+  );
+  assert.equal(regionRecord.location.precision, "region");
+  assert.equal(regionRecord.location.coordinate, undefined);
+  assert.equal(regionRecord.verificationStatus, "verified-business");
+});

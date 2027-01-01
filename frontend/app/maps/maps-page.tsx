@@ -1,0 +1,829 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { MapCanvas } from "@/components/maps/map-canvas";
+import { fixtureMapSearchProvider } from "@/lib/maps/fixtures";
+import {
+  centerOfBoundingBox,
+  distanceKm,
+  radiusForBoundingBox,
+} from "@/lib/maps/geometry";
+import { GeographicSearchIndex } from "@/lib/maps/index";
+import type {
+  GeoBoundingBox,
+  GeoCoordinate,
+  MapSearchRecord,
+  MapSearchResponse,
+  MapSearchSort,
+} from "@/lib/maps/model";
+import { PublicKnowledgeMapProvider } from "@/lib/maps/providers";
+
+const DEFAULT_CENTER: GeoCoordinate = {
+  latitude: 23.35,
+  longitude: 91.16,
+};
+const DEFAULT_ZOOM = 9;
+const field =
+  "min-h-11 rounded-xl border border-[#bccbc0] bg-white px-3 py-2 text-sm text-[#163428] outline-none transition focus:border-[#176b4b] focus:ring-2 focus:ring-[#b9dfca]";
+const primaryButton =
+  "min-h-11 rounded-xl bg-[#145a40] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#0d4934] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#176b4b] disabled:cursor-not-allowed disabled:opacity-50";
+
+type SearchValues = {
+  query: string;
+  language: string;
+  category: string;
+  administrativeArea: string;
+  latitude: string;
+  longitude: string;
+  radiusKm: string;
+  sort: MapSearchSort;
+};
+
+type MapView = {
+  center: GeoCoordinate;
+  zoom: number;
+};
+
+const readNumber = (value: string) => {
+  if (!value.trim()) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
+const initialValues = (): SearchValues => ({
+  query: "",
+  language: "en",
+  category: "",
+  administrativeArea: "",
+  latitude: "",
+  longitude: "",
+  radiusKm: "25",
+  sort: "relevance",
+});
+
+const readInitialState = () => {
+  const params = new URLSearchParams(window.location.search);
+  const demo = params.get("demo") === "1";
+  const latitude = Number(params.get("lat"));
+  const longitude = Number(params.get("lon"));
+  const mapLatitude = Number(params.get("mapLat"));
+  const mapLongitude = Number(params.get("mapLng"));
+  const mapZoom = Number(params.get("zoom"));
+  const hasMapView =
+    params.has("mapLat") &&
+    params.has("mapLng") &&
+    Number.isFinite(mapLatitude) &&
+    Number.isFinite(mapLongitude) &&
+    mapLatitude >= -90 &&
+    mapLatitude <= 90 &&
+    mapLongitude >= -180 &&
+    mapLongitude <= 180;
+  return {
+    demo,
+    values: {
+      query: params.get("q") ?? (demo ? "pump" : ""),
+      language: params.get("language") ?? "en",
+      category: params.get("category") ?? "",
+      administrativeArea: params.get("area") ?? "",
+      latitude:
+        Number.isFinite(latitude) && params.has("lat")
+          ? String(latitude)
+          : "",
+      longitude:
+        Number.isFinite(longitude) && params.has("lon")
+          ? String(longitude)
+          : "",
+      radiusKm: params.get("radiusKm") ?? "25",
+      sort:
+        params.get("sort") === "distance" ? "distance" : "relevance",
+    } satisfies SearchValues,
+    selectedId: params.get("selected"),
+    view: hasMapView
+      ? {
+          center: { latitude: mapLatitude, longitude: mapLongitude },
+          zoom:
+            Number.isFinite(mapZoom) && mapZoom >= 2 && mapZoom <= 18
+              ? mapZoom
+              : DEFAULT_ZOOM,
+        }
+      : { center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM },
+    restoredView: hasMapView,
+  };
+};
+
+const publicLocationLabel = (record: MapSearchRecord) => {
+  const { location } = record;
+  if (location.visibility === "private") return "Private location";
+  if (location.precision === "remote") return "Remote service";
+  if (location.precision === "multiple") return "Multiple service coverage";
+  if (location.precision === "region") return "Administrative region only";
+  if (location.precision === "approximate") return "Approximate public area";
+  return "Public precise location";
+};
+
+const LocationBadge = ({ record }: { record: MapSearchRecord }) => (
+  <span
+    className={
+      record.location.visibility === "private"
+        ? "rounded-full bg-[#f4e7eb] px-2.5 py-1 text-xs font-semibold text-[#7d263e]"
+        : "rounded-full bg-[#e7f3eb] px-2.5 py-1 text-xs font-semibold text-[#176343]"
+    }
+  >
+    {publicLocationLabel(record)}
+  </span>
+);
+
+const ResultCard = ({
+  record,
+  selected,
+  center,
+  onSelect,
+}: {
+  record: MapSearchRecord;
+  selected: boolean;
+  center: GeoCoordinate | undefined;
+  onSelect: () => void;
+}) => {
+  const coordinate = record.location.coordinate;
+  const straightLineDistance =
+    center && coordinate ? distanceKm(center, coordinate) : undefined;
+  return (
+    <article
+      id={`result-${record.id}`}
+      className={`rounded-2xl border p-4 transition ${
+        selected
+          ? "border-[#176b4b] bg-[#f4faf6] shadow-[0_0_0_2px_#b9dfca]"
+          : "border-[#d6e0d8] bg-white"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={selected ? "location" : undefined}
+        className="w-full text-left outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-[#176b4b]"
+      >
+        <span className="flex items-start justify-between gap-3">
+          <span>
+            <span className="block text-base font-semibold text-[#173b2b]">
+              {record.title}
+            </span>
+            <span className="mt-1 block text-sm leading-6 text-[#526158]">
+              {record.description}
+            </span>
+          </span>
+          <span className="shrink-0 text-xs font-semibold text-[#176b4b]">
+            {selected ? "Selected" : "View"}
+          </span>
+        </span>
+      </button>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <LocationBadge record={record} />
+        <span className="rounded-full bg-[#eef2ef] px-2.5 py-1 text-xs font-medium text-[#526158]">
+          Business: {record.verificationStatus}
+        </span>
+        {record.categories.slice(0, 3).map((category) => (
+          <span
+            key={category}
+            className="rounded-full border border-[#d6e0d8] bg-white px-2.5 py-1 text-xs text-[#526158]"
+          >
+            {category}
+          </span>
+        ))}
+      </div>
+      {record.administrativeAreas.length ? (
+        <p className="mt-3 text-xs leading-5 text-[#68766d]">
+          Coverage: {record.administrativeAreas.join(" · ")}
+        </p>
+      ) : null}
+      {straightLineDistance !== undefined ? (
+        <p className="mt-2 text-xs text-[#526158]">
+          {straightLineDistance.toFixed(1)} km straight-line from the search
+          center
+        </p>
+      ) : null}
+    </article>
+  );
+};
+
+const LocationPresentation = ({
+  record,
+  onClose,
+}: {
+  record: MapSearchRecord;
+  onClose: () => void;
+}) => (
+  <section
+    className="rounded-2xl border border-[#b9d5c4] bg-[#f4faf6] p-5"
+    aria-labelledby="selected-location-heading"
+  >
+    <div className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        <p className="text-xs font-bold tracking-[0.16em] text-[#176b4b] uppercase">
+          Selected location
+        </p>
+        <h2
+          id="selected-location-heading"
+          className="mt-1 break-words text-lg font-semibold text-[#173b2b]"
+        >
+          {record.title}
+        </h2>
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        className="rounded-lg px-2 py-1 text-sm font-medium text-[#526158] hover:bg-white focus-visible:outline-2 focus-visible:outline-[#176b4b]"
+        aria-label="Close selected location"
+      >
+        Close
+      </button>
+    </div>
+    <p className="mt-3 text-sm leading-6 text-[#526158]">{record.description}</p>
+    <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
+      <div>
+        <dt className="font-semibold text-[#173b2b]">Location presentation</dt>
+        <dd className="mt-1 text-[#526158]">{publicLocationLabel(record)}</dd>
+      </div>
+      <div>
+        <dt className="font-semibold text-[#173b2b]">Business verification</dt>
+        <dd className="mt-1 text-[#526158]">{record.verificationStatus}</dd>
+      </div>
+      <div>
+        <dt className="font-semibold text-[#173b2b]">Coverage</dt>
+        <dd className="mt-1 text-[#526158]">
+          {record.location.administrativeAreas.join(", ") || "Not published"}
+        </dd>
+      </div>
+      <div>
+        <dt className="font-semibold text-[#173b2b]">Public record</dt>
+        <dd className="mt-1 break-all text-xs text-[#526158]">
+          Revision {record.revisionId}
+        </dd>
+      </div>
+    </dl>
+    {record.location.visibility === "public" &&
+    record.location.coordinate &&
+    record.location.radiusMeters ? (
+      <p className="mt-4 rounded-xl bg-white p-3 text-xs leading-5 text-[#526158]">
+        Public approximate center:{" "}
+        {record.location.coordinate.latitude.toFixed(3)},{" "}
+        {record.location.coordinate.longitude.toFixed(3)} · public radius{" "}
+        {record.location.radiusMeters} m. This is coverage information, not a
+        residential address.
+      </p>
+    ) : (
+      <p className="mt-4 rounded-xl bg-white p-3 text-xs leading-5 text-[#526158]">
+        No private coordinate is included in this public presentation.
+      </p>
+    )}
+  </section>
+);
+
+export function MapsPage() {
+  const [values, setValues] = useState<SearchValues>(initialValues);
+  const [records, setRecords] = useState<MapSearchRecord[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [view, setView] = useState<MapView>({
+    center: DEFAULT_CENTER,
+    zoom: DEFAULT_ZOOM,
+  });
+  const [bounds, setBounds] = useState<GeoBoundingBox | null>(null);
+  const [fitToResults, setFitToResults] = useState(true);
+  const [demo, setDemo] = useState(false);
+  const [source, setSource] = useState<MapSearchResponse["source"]>(
+    "public-search",
+  );
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [initialized, setInitialized] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const indexRef = useRef(new GeographicSearchIndex());
+  const latestRef = useRef({ values, selectedId, view, demo });
+  latestRef.current = { values, selectedId, view, demo };
+
+  const writeUrl = (
+    searchValues: SearchValues,
+    selected: string | null,
+    mapView: MapView,
+    fixtureMode: boolean,
+  ) => {
+    const params = new URLSearchParams();
+    if (fixtureMode) params.set("demo", "1");
+    if (searchValues.query.trim()) params.set("q", searchValues.query.trim());
+    if (searchValues.language) params.set("language", searchValues.language);
+    if (searchValues.category) params.set("category", searchValues.category);
+    if (searchValues.administrativeArea) {
+      params.set("area", searchValues.administrativeArea);
+    }
+    if (searchValues.latitude) params.set("lat", searchValues.latitude);
+    if (searchValues.longitude) params.set("lon", searchValues.longitude);
+    if (searchValues.radiusKm) params.set("radiusKm", searchValues.radiusKm);
+    if (searchValues.sort !== "relevance") params.set("sort", searchValues.sort);
+    if (selected) params.set("selected", selected);
+    params.set("mapLat", mapView.center.latitude.toFixed(5));
+    params.set("mapLng", mapView.center.longitude.toFixed(5));
+    params.set("zoom", String(Math.round(mapView.zoom)));
+    window.history.replaceState(null, "", `/maps?${params.toString()}`);
+  };
+
+  const search = async (
+    searchValues: SearchValues,
+    options: {
+      useBounds?: boolean;
+      fixtureMode?: boolean;
+      preserveView?: boolean;
+      selectedId?: string | null;
+      mapView?: MapView;
+      cursor?: string;
+      append?: boolean;
+    } = {},
+  ) => {
+    if (!searchValues.query.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+    setError("");
+    const latitude = readNumber(searchValues.latitude);
+    const longitude = readNumber(searchValues.longitude);
+    const formCenter =
+      latitude !== undefined &&
+      longitude !== undefined &&
+      latitude >= -90 &&
+      latitude <= 90 &&
+      longitude >= -180 &&
+      longitude <= 180
+        ? { latitude, longitude }
+        : undefined;
+    const radiusKm = readNumber(searchValues.radiusKm);
+    const requestedBbox = options.useBounds && bounds ? bounds : undefined;
+    const bboxRadius = requestedBbox
+      ? radiusForBoundingBox(requestedBbox)
+      : undefined;
+    const center =
+      requestedBbox && bboxRadius !== undefined && bboxRadius <= 2_000
+        ? centerOfBoundingBox(requestedBbox)
+        : formCenter;
+    const provider =
+      options.fixtureMode ?? demo
+        ? fixtureMapSearchProvider
+        : new PublicKnowledgeMapProvider();
+    try {
+      const response = await provider.search(
+        {
+          query: searchValues.query.trim(),
+          language: searchValues.language,
+          category: searchValues.category || undefined,
+          administrativeArea:
+            searchValues.administrativeArea || undefined,
+          center,
+          radiusKm:
+            requestedBbox && bboxRadius !== undefined && bboxRadius <= 2_000
+              ? bboxRadius
+              : requestedBbox
+                ? undefined
+                : radiusKm !== undefined && radiusKm >= 0
+                  ? radiusKm
+                  : undefined,
+          bbox: requestedBbox,
+          sort: searchValues.sort,
+          limit: 50,
+          cursor: options.cursor,
+        },
+        controller.signal,
+      );
+      if (options.append) {
+        indexRef.current.apply({ upsert: response.records, withdrawnIds: [] });
+      } else {
+        indexRef.current.replace(response.records);
+      }
+      const visibleRecords = indexRef.current.snapshot();
+      setRecords(visibleRecords);
+      setNextCursor(response.nextCursor);
+      setSource(response.source);
+      setFitToResults(!options.preserveView && !options.append);
+      const nextView = options.mapView ?? view;
+      const previousSelected = options.selectedId ?? selectedId;
+      const selectedStillVisible = visibleRecords.some(
+        (record) => record.id === previousSelected,
+      );
+      const nextSelected = selectedStillVisible ? previousSelected : null;
+      setSelectedId(nextSelected);
+      writeUrl(
+        searchValues,
+        nextSelected,
+        nextView,
+        options.fixtureMode ?? demo,
+      );
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        setError(
+          caught instanceof Error
+            ? `Search unavailable: ${caught.message}`
+            : "Search is unavailable.",
+        );
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const initial = readInitialState();
+    setValues(initial.values);
+    setSelectedId(initial.selectedId);
+    setView(initial.view);
+    setFitToResults(!initial.restoredView);
+    setDemo(initial.demo);
+    setInitialized(true);
+    if (initial.values.query) {
+      void search(initial.values, {
+        fixtureMode: initial.demo,
+        preserveView: initial.restoredView,
+        selectedId: initial.selectedId,
+        mapView: initial.view,
+      });
+    }
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const selectedRecord = useMemo(
+    () => records.find((record) => record.id === selectedId),
+    [records, selectedId],
+  );
+  const searchCenter = (() => {
+    const latitude = readNumber(values.latitude);
+    const longitude = readNumber(values.longitude);
+    return latitude !== undefined && longitude !== undefined
+      ? { latitude, longitude }
+      : undefined;
+  })();
+
+  const selectRecord = (id: string) => {
+    setSelectedId(id);
+    writeUrl(values, id, view, demo);
+    window.requestAnimationFrame(() =>
+      document
+        .getElementById(`result-${id}`)
+        ?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+    );
+  };
+
+  const updateView = (nextView: MapView, nextBounds: GeoBoundingBox) => {
+    setView(nextView);
+    setBounds(nextBounds);
+    setFitToResults(false);
+    const current = latestRef.current;
+    writeUrl(current.values, current.selectedId, nextView, current.demo);
+  };
+
+  const setSearchCenterToView = () => {
+    const nextValues = {
+      ...values,
+      latitude: view.center.latitude.toFixed(5),
+      longitude: view.center.longitude.toFixed(5),
+      sort: "distance" as const,
+    };
+    setValues(nextValues);
+    writeUrl(nextValues, selectedId, view, demo);
+  };
+
+  return (
+    <main className="min-h-dvh bg-[#f7faf7] text-[#163428]">
+      <header className="border-b border-[#d6e0d8] bg-white">
+        <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-4 px-4 py-4 sm:px-7">
+          <a
+            href="/"
+            className="text-sm font-black tracking-[0.18em] text-[#145a40] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#176b4b]"
+          >
+            OBARITO
+          </a>
+          <nav aria-label="Experience navigation" className="flex gap-4 text-sm">
+            <a href="/search" className="text-[#526158] hover:text-[#145a40]">
+              Structured search
+            </a>
+            <a href="/" className="text-[#526158] hover:text-[#145a40]">
+              Conversation
+            </a>
+          </nav>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-[1500px] px-4 py-6 sm:px-7 sm:py-8">
+        <section className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+          <div className="max-w-3xl">
+            <p className="text-xs font-bold tracking-[0.18em] text-[#176b4b] uppercase">
+              Public geographic search
+            </p>
+            <h1 className="mt-2 text-3xl font-semibold tracking-tight text-[#102e21] sm:text-4xl">
+              Find services without exposing private locations
+            </h1>
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-[#526158] sm:text-base">
+              Search the same reviewed business records as OBARITO. Map points
+              appear only for explicitly public coverage, while region-only,
+              remote, multiple-area, and private locations stay distinct.
+            </p>
+          </div>
+          {demo ? (
+            <span className="w-fit rounded-full border border-[#e5bd78] bg-[#fff7e8] px-3 py-1.5 text-xs font-semibold text-[#805718]">
+              Isolated fictional fixture
+            </span>
+          ) : (
+            <a
+              href="/maps?demo=1&q=pump"
+              className="w-fit text-sm font-semibold text-[#176b4b] underline underline-offset-4"
+            >
+              Open offline fixture
+            </a>
+          )}
+        </section>
+
+        <form
+          className="mt-6 grid gap-4 rounded-2xl border border-[#d6e0d8] bg-white p-4 shadow-sm md:grid-cols-12 md:p-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void search(values);
+          }}
+        >
+          <label className="grid gap-1.5 md:col-span-6">
+            <span className="text-sm font-medium">Describe the need</span>
+            <input
+              className={field}
+              value={values.query}
+              onChange={(event) =>
+                setValues((current) => ({
+                  ...current,
+                  query: event.target.value,
+                }))
+              }
+              placeholder="Pump repair near Laksam"
+              maxLength={500}
+              required
+              autoComplete="off"
+            />
+          </label>
+          <label className="grid gap-1.5 md:col-span-3">
+            <span className="text-sm font-medium">Category</span>
+            <input
+              className={field}
+              value={values.category}
+              onChange={(event) =>
+                setValues((current) => ({
+                  ...current,
+                  category: event.target.value,
+                }))
+              }
+              placeholder="pump repair"
+              maxLength={120}
+            />
+          </label>
+          <label className="grid gap-1.5 md:col-span-3">
+            <span className="text-sm font-medium">Administrative area</span>
+            <input
+              className={field}
+              value={values.administrativeArea}
+              onChange={(event) =>
+                setValues((current) => ({
+                  ...current,
+                  administrativeArea: event.target.value,
+                }))
+              }
+              placeholder="Laksam"
+              maxLength={120}
+            />
+          </label>
+
+          <details className="md:col-span-12" open>
+            <summary className="cursor-pointer text-sm font-semibold text-[#176b4b]">
+              Distance and sorting
+            </summary>
+            <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              <label className="grid gap-1.5">
+                <span className="text-xs font-medium">Center latitude</span>
+                <input
+                  className={field}
+                  type="number"
+                  min={-90}
+                  max={90}
+                  step="any"
+                  value={values.latitude}
+                  onChange={(event) =>
+                    setValues((current) => ({
+                      ...current,
+                      latitude: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+              <label className="grid gap-1.5">
+                <span className="text-xs font-medium">Center longitude</span>
+                <input
+                  className={field}
+                  type="number"
+                  min={-180}
+                  max={180}
+                  step="any"
+                  value={values.longitude}
+                  onChange={(event) =>
+                    setValues((current) => ({
+                      ...current,
+                      longitude: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+              <label className="grid gap-1.5">
+                <span className="text-xs font-medium">Radius (km)</span>
+                <input
+                  className={field}
+                  type="number"
+                  min={0}
+                  max={2000}
+                  step="any"
+                  value={values.radiusKm}
+                  onChange={(event) =>
+                    setValues((current) => ({
+                      ...current,
+                      radiusKm: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+              <label className="grid gap-1.5">
+                <span className="text-xs font-medium">Order results</span>
+                <select
+                  className={field}
+                  value={values.sort}
+                  onChange={(event) =>
+                    setValues((current) => ({
+                      ...current,
+                      sort: event.target.value as MapSearchSort,
+                    }))
+                  }
+                >
+                  <option value="relevance">Relevance</option>
+                  <option value="distance">Straight-line distance</option>
+                </select>
+              </label>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={setSearchCenterToView}
+                  className="min-h-11 w-full rounded-xl border border-[#b9c9bd] bg-[#f7faf7] px-3 py-2 text-xs font-semibold text-[#176b4b] hover:bg-[#eef6f0]"
+                >
+                  Use map center
+                </button>
+              </div>
+            </div>
+          </details>
+
+          <div className="flex flex-wrap gap-2 md:col-span-12">
+            <button type="submit" className={primaryButton} disabled={loading}>
+              {loading ? "Searching…" : "Search public services"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void search(values, { useBounds: true })}
+              disabled={loading || !bounds}
+              className="min-h-11 rounded-xl border border-[#b9c9bd] bg-white px-4 py-2 text-sm font-semibold text-[#176b4b] hover:bg-[#f4faf6] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Search visible map area
+            </button>
+            <label className="ml-auto grid gap-1">
+              <span className="sr-only">Language</span>
+              <input
+                className={`${field} w-24`}
+                value={values.language}
+                onChange={(event) =>
+                  setValues((current) => ({
+                    ...current,
+                    language: event.target.value,
+                  }))
+                }
+                aria-label="Language"
+                maxLength={35}
+              />
+            </label>
+          </div>
+        </form>
+
+        {error ? (
+          <div
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#efccd4] bg-[#fff2f5] p-4 text-sm text-[#7d263e]"
+            role="alert"
+          >
+            <span>{error} The last results remain available below.</span>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => void search(values)}
+                className="font-semibold underline underline-offset-4"
+              >
+                Retry
+              </button>
+              {!demo ? (
+                <a
+                  href={`/maps?demo=1&q=${encodeURIComponent(values.query || "pump")}`}
+                  className="font-semibold underline underline-offset-4"
+                >
+                  Use isolated fixture
+                </a>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="mt-6 flex items-center justify-between gap-4">
+          <p className="text-sm text-[#526158]" role="status" aria-live="polite">
+            {loading
+              ? "Updating results…"
+              : `${records.length} result${records.length === 1 ? "" : "s"} · ${records.filter((record) => record.location.coordinate).length} mappable`}
+          </p>
+          <p className="text-xs text-[#68766d]">
+            Source: {source === "fixture" ? "fictional fixture" : "public Search"}
+            {nextCursor ? " · more available" : ""}
+          </p>
+        </div>
+
+        <div className="mt-3 grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(24rem,0.65fr)]">
+          {initialized ? (
+            <MapCanvas
+              records={records}
+              selectedId={selectedId}
+              view={view}
+              fitToResults={fitToResults}
+              onSelect={selectRecord}
+              onViewChange={updateView}
+            />
+          ) : (
+            <div
+              className="flex h-[360px] items-center justify-center rounded-2xl border border-[#d6e0d8] bg-[#eef5ef] text-sm text-[#526158] sm:h-[460px] xl:h-[580px]"
+              role="status"
+            >
+              Restoring map state
+            </div>
+          )}
+          <div className="space-y-4" aria-label="Accessible map results">
+            {selectedRecord ? (
+              <LocationPresentation
+                record={selectedRecord}
+                onClose={() => {
+                  setSelectedId(null);
+                  writeUrl(values, null, view, demo);
+                }}
+              />
+            ) : null}
+            <section
+              className="space-y-3 xl:max-h-[580px] xl:overflow-y-auto xl:pr-2"
+              aria-label="Search results"
+            >
+              {records.map((record) => (
+                <ResultCard
+                  key={record.id}
+                  record={record}
+                  selected={record.id === selectedId}
+                  center={searchCenter}
+                  onSelect={() => selectRecord(record.id)}
+                />
+              ))}
+              {!loading && records.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#b9c9bd] bg-white p-7 text-center">
+                  <h2 className="font-semibold text-[#173b2b]">
+                    No public results to display
+                  </h2>
+                  <p className="mt-2 text-sm leading-6 text-[#526158]">
+                    Try a broader category or area. Private locations are never
+                    inferred from nearby public records.
+                  </p>
+                </div>
+              ) : null}
+              {nextCursor ? (
+                <button
+                  type="button"
+                  className={`${primaryButton} w-full`}
+                  disabled={loading}
+                  onClick={() =>
+                    void search(values, {
+                      cursor: nextCursor,
+                      append: true,
+                      preserveView: true,
+                    })
+                  }
+                >
+                  {loading ? "Loading…" : "Load more public results"}
+                </button>
+              ) : null}
+            </section>
+          </div>
+        </div>
+
+        <footer className="mt-8 border-t border-[#d6e0d8] pt-5 text-xs leading-5 text-[#68766d]">
+          Distances are straight-line geographic calculations, not travel
+          distance. Routing, ETA, and turn-by-turn directions are unavailable
+          until an authorized routing provider is configured. Coordinates are
+          independently presented from business verification.
+        </footer>
+      </div>
+    </main>
+  );
+}
