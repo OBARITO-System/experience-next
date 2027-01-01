@@ -61,9 +61,13 @@ export type PreparedKnowledgeContribution = {
 
 export type ContributorItem = {
   id: string;
+  revisionId?: string;
+  ifMatch?: string;
   state: string;
   title: string;
   createdAt: string;
+  sourceIds: string[];
+  nextActions: ContributorNextAction[];
   utilization: {
     count: number;
     eligible: number;
@@ -71,6 +75,77 @@ export type ContributorItem = {
     held: number;
   };
 };
+
+export type ContributorNextAction = {
+  operationId: string;
+  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+  path: string;
+  required: ("idempotencyKey" | "ifMatch")[];
+  authorized: boolean;
+};
+
+const actionMethod = (
+  value: unknown,
+): ContributorNextAction["method"] | undefined =>
+  value === "GET" ||
+  value === "POST" ||
+  value === "PATCH" ||
+  value === "PUT" ||
+  value === "DELETE"
+    ? value
+    : undefined;
+
+export const readContributorNextActions = (
+  value: unknown,
+): ContributorNextAction[] => {
+  if (!Array.isArray(value) || value.length > 20) return [];
+  const actions: ContributorNextAction[] = [];
+  for (const candidate of value) {
+    if (!isRecord(candidate)) continue;
+    const operationId = text(candidate.operationId);
+    const method = actionMethod(candidate.method);
+    const path =
+      typeof candidate.path === "string" &&
+      /^\/v1\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(candidate.path)
+        ? candidate.path
+        : undefined;
+    if (
+      !operationId ||
+      !method ||
+      !path ||
+      typeof candidate.authorized !== "boolean" ||
+      !Array.isArray(candidate.required)
+    ) {
+      continue;
+    }
+    const required = candidate.required.filter(
+      (item): item is "idempotencyKey" | "ifMatch" =>
+        item === "idempotencyKey" || item === "ifMatch",
+    );
+    if (required.length !== candidate.required.length || required.length > 2) {
+      continue;
+    }
+    actions.push({
+      operationId,
+      method,
+      path,
+      required,
+      authorized: candidate.authorized,
+    });
+  }
+  return actions;
+};
+
+export const authorizedContributorAction = (
+  item: ContributorItem,
+  operationId: "correctKnowledgeContribution" | "withdrawKnowledgeContribution",
+) =>
+  item.nextActions.find(
+    (action) =>
+      action.authorized &&
+      action.operationId === operationId &&
+      action.method === "POST",
+  );
 
 type Fetcher = (
   input: string | URL | Request,
@@ -399,6 +474,36 @@ export const readContributorItems = (value: unknown) => {
       text(item.entity.name) ??
       text(item.entity.title) ??
       `Contribution ${id}`;
+    const revisionId = isRecord(item.revision)
+      ? identity(item.revision.id)
+      : identity(item.revisionId);
+    const ifMatch = isRecord(item.operationDescriptor)
+      ? text(item.operationDescriptor.ifMatch)
+      : isRecord(item.nextAction)
+        ? text(item.nextAction.ifMatch)
+        : text(item.ifMatch);
+    const sourceIdCandidates = [
+      ...(Array.isArray(item.sourceIds) ? item.sourceIds : []),
+      ...(isRecord(item.entity) && Array.isArray(item.entity.sourceIds)
+        ? item.entity.sourceIds
+        : []),
+      ...(Array.isArray(item.claims)
+        ? item.claims.flatMap((claim) =>
+            isRecord(claim) && Array.isArray(claim.sourceIds)
+              ? claim.sourceIds
+              : [],
+          )
+        : []),
+    ];
+    const sourceIds = [
+      ...new Set(
+        sourceIdCandidates.filter(
+          (sourceId): sourceId is string =>
+            typeof sourceId === "string" && identity(sourceId) !== undefined,
+        ),
+      ),
+    ];
+    const nextActions = readContributorNextActions(item.nextActions);
     const consentState = isRecord(item.consent)
       ? text(item.consent.state)
       : undefined;
@@ -408,9 +513,13 @@ export const readContributorItems = (value: unknown) => {
     const state = consentState ?? correctionState ?? "proposed";
     return {
       id,
+      ...(revisionId ? { revisionId } : {}),
+      ...(ifMatch ? { ifMatch } : {}),
       state,
       title,
       createdAt: item.createdAt,
+      sourceIds,
+      nextActions,
       utilization: {
         count: utilization.count,
         eligible: utilization.eligible,
@@ -422,4 +531,96 @@ export const readContributorItems = (value: unknown) => {
   return items.every((item): item is ContributorItem => item !== undefined)
     ? items
     : undefined;
+};
+
+export type ContributionClaim = {
+  predicate: string;
+  value: string;
+  sourceIds: string[];
+};
+
+export const requestContributionCorrection = async (
+  action: ContributorNextAction,
+  contributionId: string,
+  claims: readonly ContributionClaim[],
+  reason: string,
+  ifMatch: string | undefined,
+  idempotencyKey: string,
+  fetcher: Fetcher = fetch,
+) => {
+  if (
+    action.authorized !== true ||
+    action.operationId !== "correctKnowledgeContribution" ||
+    action.method !== "POST" ||
+    identity(contributionId) === undefined
+  ) {
+    throw new Error("The correction action is not authorized.");
+  }
+  if (
+    claims.length < 1 ||
+    claims.length > 1000 ||
+    claims.some(
+      (claim) =>
+        claim.predicate.trim().length < 1 ||
+        claim.predicate.length > 200 ||
+        claim.value.trim().length < 1 ||
+        claim.value.length > 4096 ||
+        claim.sourceIds.length < 1 ||
+        claim.sourceIds.length > 100 ||
+        claim.sourceIds.some((sourceId) => identity(sourceId) === undefined),
+    ) ||
+    reason.length > 4000
+  ) {
+    throw new Error("The correction preview is invalid.");
+  }
+  const mutationPath = action.path.replace("{id}", contributionId);
+  return fetcher(`/api/knowledge${mutationPath}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+      ...(ifMatch ? { "if-match": ifMatch } : {}),
+    },
+    body: JSON.stringify({
+      baseContributionId: contributionId,
+      claims: claims.map((claim) => ({
+        predicate: claim.predicate.trim(),
+        value: claim.value.trim(),
+        sourceIds: claim.sourceIds,
+      })),
+      reason: reason.trim(),
+    }),
+  });
+};
+
+export const requestContributionWithdrawal = async (
+  action: ContributorNextAction,
+  contributionId: string,
+  reason: string,
+  ifMatch: string | undefined,
+  idempotencyKey: string,
+  fetcher: Fetcher = fetch,
+) => {
+  if (
+    action.authorized !== true ||
+    action.operationId !== "withdrawKnowledgeContribution" ||
+    action.method !== "POST" ||
+    identity(contributionId) === undefined ||
+    reason.length > 4000
+  ) {
+    throw new Error("The withdrawal action is not authorized.");
+  }
+  const mutationPath = action.path.replace("{id}", contributionId);
+  return fetcher(`/api/knowledge${mutationPath}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+      ...(ifMatch ? { "if-match": ifMatch } : {}),
+    },
+    body: JSON.stringify({
+      contributionId,
+      reason: reason.trim(),
+    }),
+  });
 };

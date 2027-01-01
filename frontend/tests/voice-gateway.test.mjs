@@ -489,6 +489,22 @@ test("authenticated Knowledge mutations use the Experience adapter paths", async
         "if-match": '"7"',
       },
     },
+    {
+      path: ["v1", "knowledge", "contributions", "contribution-id", "correct"],
+      expected: "/api/obarito/knowledge/contributions/contribution-id/correct",
+      headers: {
+        "idempotency-key": "fixture-correction-key",
+        "if-match": '"8"',
+      },
+    },
+    {
+      path: ["v1", "knowledge", "contributions", "contribution-id", "withdraw"],
+      expected: "/api/obarito/knowledge/contributions/contribution-id/withdraw",
+      headers: {
+        "idempotency-key": "fixture-withdraw-key",
+        "if-match": '"9"',
+      },
+    },
   ];
 
   for (const fixture of cases) {

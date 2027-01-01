@@ -184,3 +184,138 @@ test("superseded search requests are abortable and stale responses are ignored",
     : Response.json({ items: ["stale"], nextCursor: null });
   assert.equal(staleResponse, undefined);
 });
+
+test("server-described correction and withdrawal actions execute exact protected paths", async () => {
+  const {
+    authorizedContributorAction,
+    readContributorItems,
+    requestContributionCorrection,
+    requestContributionWithdrawal,
+  } = await import("../lib/knowledge-client.ts");
+  const items = readContributorItems({
+    items: [
+      {
+        id: "contribution-1",
+        revisionId: "revision-1",
+        ifMatch: '"4"',
+        createdAt: "2027-01-01T00:00:00Z",
+        entity: { label: "Dhaka service" },
+        sourceIds: ["source-1"],
+        utilization: { count: 3, eligible: 2, excluded: 1, held: 0 },
+        consent: { state: "granted" },
+        nextActions: [
+          {
+            operationId: "correctKnowledgeContribution",
+            method: "POST",
+            path: "/v1/knowledge/contributions/contribution-1/correct",
+            required: ["idempotencyKey", "ifMatch"],
+            authorized: true,
+          },
+          {
+            operationId: "withdrawKnowledgeContribution",
+            method: "POST",
+            path: "/v1/knowledge/contributions/contribution-1/withdraw",
+            required: ["idempotencyKey", "ifMatch"],
+            authorized: true,
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(items.length, 1);
+  const correction = authorizedContributorAction(
+    items[0],
+    "correctKnowledgeContribution",
+  );
+  const withdrawal = authorizedContributorAction(
+    items[0],
+    "withdrawKnowledgeContribution",
+  );
+  assert.equal(correction.authorized, true);
+  assert.equal(withdrawal.authorized, true);
+
+  const calls = [];
+  const fetcher = async (path, init) => {
+    calls.push({ path, init });
+    return Response.json({ state: "corrected" }, { status: 202 });
+  };
+  await requestContributionCorrection(
+    correction,
+    "contribution-1",
+    [
+      {
+        predicate: "provides",
+        value: "Corrected service",
+        sourceIds: ["source-1"],
+      },
+    ],
+    "Typo correction",
+    '"4"',
+    "fixture-correction-key",
+    fetcher,
+  );
+  await requestContributionWithdrawal(
+    withdrawal,
+    "contribution-1",
+    "Contributor requested removal",
+    '"4"',
+    "fixture-withdrawal-key",
+    fetcher,
+  );
+  assert.equal(
+    calls[0].path,
+    "/api/knowledge/v1/knowledge/contributions/contribution-1/correct",
+  );
+  assert.equal(
+    calls[1].path,
+    "/api/knowledge/v1/knowledge/contributions/contribution-1/withdraw",
+  );
+  assert.equal(
+    calls[0].init.headers["idempotency-key"],
+    "fixture-correction-key",
+  );
+  assert.equal(calls[0].init.headers["if-match"], '"4"');
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    baseContributionId: "contribution-1",
+    claims: [
+      {
+        predicate: "provides",
+        value: "Corrected service",
+        sourceIds: ["source-1"],
+      },
+    ],
+    reason: "Typo correction",
+  });
+});
+
+test("unauthorized correction and withdrawal fail closed", async () => {
+  const { authorizedContributorAction, readContributorItems } =
+    await import("../lib/knowledge-client.ts");
+  const [item] = readContributorItems({
+    items: [
+      {
+        id: "contribution-2",
+        createdAt: "2027-01-01T00:00:00Z",
+        entity: { label: "Other account" },
+        utilization: { count: 0, eligible: 0, excluded: 0, held: 0 },
+        nextActions: [
+          {
+            operationId: "withdrawKnowledgeContribution",
+            method: "POST",
+            path: "/v1/knowledge/contributions/contribution-2/withdraw",
+            required: ["idempotencyKey"],
+            authorized: false,
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(
+    authorizedContributorAction(item, "withdrawKnowledgeContribution"),
+    undefined,
+  );
+  assert.equal(
+    authorizedContributorAction(item, "correctKnowledgeContribution"),
+    undefined,
+  );
+});

@@ -32,6 +32,7 @@ import {
 import { serializeThreadMessages } from "@/lib/conversation-context";
 import { publicChatError } from "@/lib/chat-error";
 import {
+  authorizedContributorAction,
   readContributorItems,
   readPreparedKnowledgeContribution,
   readPublicKnowledgeAnswer,
@@ -39,6 +40,8 @@ import {
   readPublicKnowledgeSearch,
   requestPublicKnowledgeAnswer,
   requestPublicKnowledgeComparison,
+  requestContributionCorrection,
+  requestContributionWithdrawal,
   sanitizePublicStructuredData,
   type ContributorItem,
   type PreparedKnowledgeContribution,
@@ -285,6 +288,51 @@ const obaritoAdapter: ChatModelAdapter = {
           {
             type: "text",
             text: "### Review contribution\nNo private memory or conversation has been published. Paste or attach the specific information you want to contribute. Public submission requires your review and explicit consent.",
+          },
+        ],
+      };
+      return;
+    }
+    if (
+      /\b(?:my contribution|contribution) (?:status|progress|review)\b/i.test(
+        recentText,
+      )
+    ) {
+      yield {
+        content: [
+          {
+            type: "text",
+            text: "### Contribution status\nOpen Knowledge → Contribute knowledge → My contributions to inspect server-reviewed pending, corrected, confirmed, withdrawn, rejected, and expired status. No private account information is inferred.",
+          },
+        ],
+      };
+      return;
+    }
+    if (
+      /\b(?:correct|change|update|revise) (?:my )?contribution\b/i.test(
+        recentText,
+      )
+    ) {
+      yield {
+        content: [
+          {
+            type: "text",
+            text: "### Correct a contribution\nOpen Knowledge → My contributions, select an authorized contribution, and use Correct. The revision is shown for inspection and requires explicit confirmation; cancel leaves it unchanged.",
+          },
+        ],
+      };
+      return;
+    }
+    if (
+      /\b(?:withdraw|remove|revoke) (?:my )?(?:contribution|publication)\b/i.test(
+        recentText,
+      )
+    ) {
+      yield {
+        content: [
+          {
+            type: "text",
+            text: "### Withdraw a contribution\nOpen Knowledge → My contributions, select an authorized contribution, and use Withdraw. Review the withdrawal preview and confirm or cancel. Public availability remains server-controlled.",
           },
         ],
       };
@@ -956,6 +1004,16 @@ const LivingServicesPanel: FC<{
   const [contributionConsented, setContributionConsented] = useState(false);
   const [contributors, setContributors] = useState<ContributorItem[]>();
   const searchAbortRef = useRef<AbortController | undefined>(undefined);
+  const correctionAbortRef = useRef<AbortController | undefined>(undefined);
+  const withdrawalAbortRef = useRef<AbortController | undefined>(undefined);
+  const [correctionItem, setCorrectionItem] = useState<ContributorItem>();
+  const [correctionTitle, setCorrectionTitle] = useState("");
+  const [correctionText, setCorrectionText] = useState("");
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionPreview, setCorrectionPreview] = useState(false);
+  const [withdrawalItem, setWithdrawalItem] = useState<ContributorItem>();
+  const [withdrawalReason, setWithdrawalReason] = useState("");
+  const [withdrawalPreview, setWithdrawalPreview] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -1235,6 +1293,139 @@ const LivingServicesPanel: FC<{
       setError("Contribution inspection is unavailable.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const openCorrectionPreview = (item: ContributorItem) => {
+    setCorrectionItem(item);
+    setCorrectionTitle(item.title);
+    setCorrectionText(item.title);
+    setCorrectionReason("");
+    setCorrectionPreview(false);
+  };
+
+  const submitContributionCorrection = async () => {
+    if (!correctionItem || !correctionPreview) return;
+    const action = authorizedContributorAction(
+      correctionItem,
+      "correctKnowledgeContribution",
+    );
+    if (!action) {
+      setSubmission("This account cannot correct the selected contribution.");
+      return;
+    }
+    if (
+      !correctionTitle.trim() ||
+      !correctionText.trim() ||
+      correctionItem.sourceIds.length === 0
+    ) {
+      setSubmission(
+        "A title, corrected information, and authorized evidence source IDs are required.",
+      );
+      return;
+    }
+    correctionAbortRef.current?.abort();
+    const controller = new AbortController();
+    correctionAbortRef.current = controller;
+    setLoading(true);
+    setSubmission("");
+    try {
+      const response = await requestContributionCorrection(
+        action,
+        correctionItem.id,
+        [
+          {
+            predicate: correctionTitle.trim().slice(0, 200),
+            value: correctionText.trim().slice(0, 4096),
+            sourceIds: correctionItem.sourceIds,
+          },
+        ],
+        correctionReason.trim(),
+        correctionItem.ifMatch,
+        crypto.randomUUID(),
+        (input, init) => fetch(input, { ...init, signal: controller.signal }),
+      );
+      if (controller.signal.aborted) return;
+      const body = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        setSubmission(
+          response.status === 401 || response.status === 403
+            ? "Correction was not authorized for this account."
+            : typeof body?.code === "string"
+              ? body.code
+              : `Correction failed (${response.status})`,
+        );
+        return;
+      }
+      setSubmission(
+        "Correction submitted for review. The original contribution remains unchanged until accepted.",
+      );
+      setCorrectionPreview(false);
+      setCorrectionItem(undefined);
+      await loadContributions();
+    } catch {
+      if (!controller.signal.aborted) {
+        setSubmission("Correction submission is unavailable.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+
+  const openWithdrawalPreview = (item: ContributorItem) => {
+    setWithdrawalItem(item);
+    setWithdrawalReason("");
+    setWithdrawalPreview(false);
+  };
+
+  const submitContributionWithdrawal = async () => {
+    if (!withdrawalItem || !withdrawalPreview) return;
+    const action = authorizedContributorAction(
+      withdrawalItem,
+      "withdrawKnowledgeContribution",
+    );
+    if (!action) {
+      setSubmission("This account cannot withdraw the selected contribution.");
+      return;
+    }
+    withdrawalAbortRef.current?.abort();
+    const controller = new AbortController();
+    withdrawalAbortRef.current = controller;
+    setLoading(true);
+    setSubmission("");
+    try {
+      const response = await requestContributionWithdrawal(
+        action,
+        withdrawalItem.id,
+        withdrawalReason.trim(),
+        withdrawalItem.ifMatch,
+        crypto.randomUUID(),
+        (input, init) => fetch(input, { ...init, signal: controller.signal }),
+      );
+      if (controller.signal.aborted) return;
+      const body = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        setSubmission(
+          response.status === 401 || response.status === 403
+            ? "Withdrawal was not authorized for this account."
+            : typeof body?.code === "string"
+              ? body.code
+              : `Withdrawal failed (${response.status})`,
+        );
+        return;
+      }
+      setSubmission(
+        "Withdrawal submitted and attribution access remains visible only through the authorized status.",
+      );
+      setWithdrawalPreview(false);
+      setWithdrawalItem(undefined);
+      await loadContributions();
+    } catch {
+      if (!controller.signal.aborted) {
+        setSubmission("Withdrawal submission is unavailable.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -1527,16 +1718,175 @@ const LivingServicesPanel: FC<{
                             <p className="text-xs text-[#8d6874]">
                               {new Date(item.createdAt).toLocaleDateString()}
                             </p>
+                            {accountName.startsWith("Guest") ? (
+                              <p className="mt-2 text-xs text-[#8d6874]">
+                                Sign-in is required to inspect or manage
+                                attribution.
+                              </p>
+                            ) : (
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                {authorizedContributorAction(
+                                  item,
+                                  "correctKnowledgeContribution",
+                                ) && (
+                                  <button
+                                    type="button"
+                                    className="rounded-lg border border-[#d9adb9] px-3 py-2 text-xs font-semibold"
+                                    onClick={() => openCorrectionPreview(item)}
+                                  >
+                                    Correct
+                                  </button>
+                                )}
+                                {authorizedContributorAction(
+                                  item,
+                                  "withdrawKnowledgeContribution",
+                                ) && (
+                                  <button
+                                    type="button"
+                                    className="rounded-lg border border-[#d9adb9] px-3 py-2 text-xs font-semibold"
+                                    onClick={() => openWithdrawalPreview(item)}
+                                  >
+                                    Withdraw
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </article>
                         ))
                       )}
                     </section>
                   )}
-                  <p className="text-xs text-[#8d6874]">
-                    Correction and withdrawal remain unavailable until verified
-                    mutation actions are provided. No earnings are inferred from
-                    utilization counts.
-                  </p>
+                  {correctionItem && (
+                    <section
+                      className="rounded-xl border border-[#d9adb9] bg-white p-3"
+                      aria-label="Correction preview"
+                    >
+                      <h4 className="font-semibold">Correction preview</h4>
+                      <div className="mt-3 grid gap-2">
+                        <label className="text-xs">
+                          Title
+                          <input
+                            value={correctionTitle}
+                            onChange={(event) =>
+                              setCorrectionTitle(event.target.value)
+                            }
+                            className="mt-1 w-full rounded-lg border border-[#d9adb9] px-3 py-2"
+                          />
+                        </label>
+                        <label className="text-xs">
+                          Corrected information
+                          <textarea
+                            value={correctionText}
+                            onChange={(event) =>
+                              setCorrectionText(event.target.value)
+                            }
+                            className="mt-1 min-h-24 w-full resize-y rounded-lg border border-[#d9adb9] px-3 py-2"
+                          />
+                        </label>
+                        <label className="text-xs">
+                          Reason
+                          <textarea
+                            value={correctionReason}
+                            onChange={(event) =>
+                              setCorrectionReason(event.target.value)
+                            }
+                            className="mt-1 min-h-20 w-full resize-y rounded-lg border border-[#d9adb9] px-3 py-2"
+                          />
+                        </label>
+                      </div>
+                      {correctionItem.sourceIds.length === 0 && (
+                        <p className="mt-2 text-xs text-[#7d1f3b]">
+                          Authorized evidence source IDs are not available for
+                          this contribution. Cancellation is the safe option.
+                        </p>
+                      )}
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          type="button"
+                          className="rounded-lg border border-[#d9adb9] px-3 py-2 text-xs"
+                          onClick={() => {
+                            setCorrectionPreview(false);
+                            setCorrectionItem(undefined);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        {!correctionPreview ? (
+                          <button
+                            type="button"
+                            className="rounded-lg bg-[#7d1f3b] px-3 py-2 text-xs font-semibold text-white"
+                            disabled={
+                              !correctionTitle.trim() ||
+                              !correctionText.trim() ||
+                              correctionItem.sourceIds.length === 0
+                            }
+                            onClick={() => setCorrectionPreview(true)}
+                          >
+                            Review corrected revision
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rounded-lg bg-[#7d1f3b] px-3 py-2 text-xs font-semibold text-white"
+                            onClick={() => void submitContributionCorrection()}
+                          >
+                            Confirm corrected revision
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  )}
+                  {withdrawalItem && (
+                    <section
+                      className="rounded-xl border border-[#d9adb9] bg-white p-3"
+                      aria-label="Withdrawal preview"
+                    >
+                      <h4 className="font-semibold">Withdrawal preview</h4>
+                      <p className="mt-2 text-sm text-[#71545e]">
+                        Withdraw &ldquo;{withdrawalItem.title}&rdquo; from
+                        authorized use. This is a server-reviewed mutation.
+                      </p>
+                      <label className="mt-3 block text-xs">
+                        Reason
+                        <textarea
+                          value={withdrawalReason}
+                          onChange={(event) =>
+                            setWithdrawalReason(event.target.value)
+                          }
+                          className="mt-1 min-h-20 w-full resize-y rounded-lg border border-[#d9adb9] px-3 py-2"
+                        />
+                      </label>
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          type="button"
+                          className="rounded-lg border border-[#d9adb9] px-3 py-2 text-xs"
+                          onClick={() => {
+                            setWithdrawalPreview(false);
+                            setWithdrawalItem(undefined);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        {!withdrawalPreview ? (
+                          <button
+                            type="button"
+                            className="rounded-lg bg-[#7d1f3b] px-3 py-2 text-xs font-semibold text-white"
+                            onClick={() => setWithdrawalPreview(true)}
+                          >
+                            Review withdrawal
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rounded-lg bg-[#7d1f3b] px-3 py-2 text-xs font-semibold text-white"
+                            onClick={() => void submitContributionWithdrawal()}
+                          >
+                            Confirm withdrawal
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  )}
                 </div>
               </div>
             </div>
