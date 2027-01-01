@@ -104,6 +104,15 @@ test("voice gateway fails closed on paths outside the platform allowlist", async
   const { validatePlatformPath } = await import("../lib/platform-gateway.ts");
 
   assert.equal(validatePlatformPath(["voice", "token"]), true);
+  for (const root of [
+    "organizations",
+    "business",
+    "government",
+    "trust",
+    "service-requests",
+  ]) {
+    assert.equal(validatePlatformPath([root, "fixture-id"]), true);
+  }
   assert.equal(validatePlatformPath(["admin", "token"]), false);
   assert.equal(validatePlatformPath(["voice", "../token"]), false);
 });

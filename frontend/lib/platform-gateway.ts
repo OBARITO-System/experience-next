@@ -12,6 +12,11 @@ export const PLATFORM_ROOTS = [
   "workspace",
   "memory",
   "tasks",
+  "organizations",
+  "business",
+  "government",
+  "trust",
+  "service-requests",
   "capabilities",
   "voice",
 ] as const;
