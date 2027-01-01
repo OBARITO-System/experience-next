@@ -532,6 +532,43 @@ test("server-described correction and withdrawal actions execute exact protected
       publicAuthorized: false,
     },
   });
+
+  await assert.rejects(
+    requestContributionCorrection(
+      correction,
+      "contribution-1",
+      "entity-1",
+      [
+        {
+          predicate: "provides",
+          value: items[0].structuredProfile,
+          sourceIds: ["source-1"],
+        },
+        {
+          predicate: "availability",
+          value: "Open weekdays",
+          sourceIds: ["source-1"],
+        },
+      ],
+      "Multiple claims are not one correction request",
+      '"4"',
+      "fixture-multiple-claims",
+      fetcher,
+    ),
+    /correction preview is invalid/,
+  );
+  await assert.rejects(
+    requestContributionWithdrawal(
+      withdrawal,
+      "publication-1",
+      " ",
+      '"4"',
+      "fixture-empty-withdrawal",
+      fetcher,
+    ),
+    /withdrawal action is not authorized/,
+  );
+  assert.equal(calls.length, 2);
 });
 
 test("unauthorized correction and withdrawal fail closed", async () => {

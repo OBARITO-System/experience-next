@@ -208,6 +208,12 @@ const identity = (value: unknown) =>
     ? value
     : undefined;
 
+const validIdempotencyKey = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length >= 16 &&
+  value.length <= 128 &&
+  /^[A-Za-z0-9._:-]+$/.test(value);
+
 const safeUrl = (value: unknown) => {
   if (value === null) return null;
   if (typeof value !== "string" || value.length > 4096) return;
@@ -897,8 +903,7 @@ export const requestContributionCorrection = async (
   fetcher: Fetcher = fetch,
 ) => {
   if (
-    idempotencyKey.length < 16 ||
-    idempotencyKey.length > 128 ||
+    !validIdempotencyKey(idempotencyKey) ||
     ifMatch.length < 1 ||
     ifMatch.length > 500
   ) {
@@ -914,8 +919,7 @@ export const requestContributionCorrection = async (
     throw new Error("The correction action is not authorized.");
   }
   if (
-    claims.length < 1 ||
-    claims.length > 1000 ||
+    claims.length !== 1 ||
     claims.some(
       (claim) =>
         claim.predicate.trim().length < 1 ||
@@ -929,6 +933,7 @@ export const requestContributionCorrection = async (
               (sourceId) => identity(sourceId) === undefined,
             ))),
     ) ||
+    reason.trim().length < 1 ||
     reason.length > 4000
   ) {
     throw new Error("The correction preview is invalid.");
@@ -978,6 +983,10 @@ export const requestContributionWithdrawal = async (
     action.operationId !== "withdrawKnowledgeContribution" ||
     action.method !== "POST" ||
     identity(contributionId) === undefined ||
+    !validIdempotencyKey(idempotencyKey) ||
+    ifMatch.length < 1 ||
+    ifMatch.length > 500 ||
+    reason.trim().length < 1 ||
     reason.length > 4000
   ) {
     throw new Error("The withdrawal action is not authorized.");
