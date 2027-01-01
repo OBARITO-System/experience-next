@@ -980,6 +980,7 @@ export const requestContributionCorrection = async (
         predicate: claim.predicate.trim(),
         value:
           typeof claim.value === "string" ? claim.value.trim() : claim.value,
+        reason: reason.trim(),
         attribution: "Contributed through OBARITO",
         rights: {
           retrieve: true,

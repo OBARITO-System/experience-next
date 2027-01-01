@@ -558,6 +558,7 @@ test("server-described correction and withdrawal actions execute exact protected
         radiusMeters: 500,
       },
     },
+    reason: "Typo correction",
     attribution: "Contributed through OBARITO",
     rights: {
       retrieve: true,
