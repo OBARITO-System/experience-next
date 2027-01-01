@@ -21,8 +21,12 @@ test("direct Search exposes filters, stable URLs, pagination and source inspecti
   for (const text of [
     "serviceType",
     "areaServed",
+    "lat",
+    "lon",
+    "radiusKm",
     "nextCursor",
     "resultHref",
+    "Verification:",
     "Inspect source and public structured data",
     "Compare selected",
   ]) {

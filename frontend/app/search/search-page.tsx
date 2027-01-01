@@ -23,9 +23,18 @@ const currentSearch = () => {
     kind: params.get("kind") ?? "",
     serviceType: params.get("serviceType") ?? "",
     areaServed: params.get("areaServed") ?? "",
+    lat: params.get("lat") ?? "",
+    lon: params.get("lon") ?? "",
+    radiusKm: params.get("radiusKm") ?? "",
     cursor: params.get("cursor") ?? undefined,
     selected: params.get("selected"),
   };
+};
+
+const boundedNumber = (value: string) => {
+  if (!value.trim()) return undefined;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
 };
 
 const resultHref = (
@@ -52,6 +61,14 @@ const ResultCard = ({
   href: string;
 }) => {
   const structured = sanitizePublicStructuredData(item.structuredData);
+  const verification =
+    typeof item.verification.status === "string"
+      ? item.verification.status
+      : "unverified";
+  const serviceType =
+    structured && typeof structured === "object" && "serviceType" in structured
+      ? String(structured.serviceType)
+      : "";
   return (
     <article
       className="rounded-2xl border border-[#ead8dd] bg-white p-4 shadow-sm"
@@ -79,6 +96,13 @@ const ResultCard = ({
           <p className="mt-2 text-xs text-[#8a6671]">
             Score {item.score.toFixed(4)} · Publication{" "}
             <code>{item.publicationId}</code>
+          </p>
+          <p className="mt-1 text-xs font-medium text-[#71545e]">
+            Verification: {verification}
+            {serviceType ? ` · Service: ${serviceType}` : ""}
+            {` · ${item.citation.references.length} public source${
+              item.citation.references.length === 1 ? "" : "s"
+            }`}
           </p>
         </div>
       </div>
@@ -134,6 +158,9 @@ export const PublicKnowledgeSearchPage = () => {
     kind: "",
     serviceType: "",
     areaServed: "",
+    lat: "",
+    lon: "",
+    radiusKm: "",
     cursor: undefined as string | undefined,
     selected: null as string | null,
   });
@@ -162,6 +189,9 @@ export const PublicKnowledgeSearchPage = () => {
           kind: values.kind,
           serviceType: values.serviceType,
           areaServed: values.areaServed,
+          lat: boundedNumber(values.lat),
+          lon: boundedNumber(values.lon),
+          radiusKm: boundedNumber(values.radiusKm),
         }),
         { signal: controller.signal },
       );
@@ -183,6 +213,10 @@ export const PublicKnowledgeSearchPage = () => {
       if (values.kind) params.set("kind", values.kind);
       if (values.serviceType) params.set("serviceType", values.serviceType);
       if (values.areaServed) params.set("areaServed", values.areaServed);
+      if (values.lat.trim()) params.set("lat", values.lat.trim());
+      if (values.lon.trim()) params.set("lon", values.lon.trim());
+      if (values.radiusKm.trim())
+        params.set("radiusKm", values.radiusKm.trim());
       if (cursor) params.set("cursor", cursor);
       if (values.selected) params.set("selected", values.selected);
       window.history.replaceState(null, "", `/search?${params.toString()}`);
@@ -208,6 +242,9 @@ export const PublicKnowledgeSearchPage = () => {
           kind: initial.kind,
           serviceType: initial.serviceType,
           areaServed: initial.areaServed,
+          lat: boundedNumber(initial.lat),
+          lon: boundedNumber(initial.lon),
+          radiusKm: boundedNumber(initial.radiusKm),
         }),
         { signal: controller.signal },
       )
@@ -341,6 +378,57 @@ export const PublicKnowledgeSearchPage = () => {
                 }))
               }
               maxLength={35}
+            />
+          </label>
+          <label className="grid gap-1">
+            <span className="text-sm font-medium">Latitude</span>
+            <input
+              type="number"
+              min={-90}
+              max={90}
+              step="any"
+              className={field}
+              value={values.lat}
+              onChange={(event) =>
+                setValues((current) => ({
+                  ...current,
+                  lat: event.target.value,
+                }))
+              }
+            />
+          </label>
+          <label className="grid gap-1">
+            <span className="text-sm font-medium">Longitude</span>
+            <input
+              type="number"
+              min={-180}
+              max={180}
+              step="any"
+              className={field}
+              value={values.lon}
+              onChange={(event) =>
+                setValues((current) => ({
+                  ...current,
+                  lon: event.target.value,
+                }))
+              }
+            />
+          </label>
+          <label className="grid gap-1">
+            <span className="text-sm font-medium">Radius (km)</span>
+            <input
+              type="number"
+              min={0}
+              max={2000}
+              step="any"
+              className={field}
+              value={values.radiusKm}
+              onChange={(event) =>
+                setValues((current) => ({
+                  ...current,
+                  radiusKm: event.target.value,
+                }))
+              }
             />
           </label>
           <div className="flex items-end">
