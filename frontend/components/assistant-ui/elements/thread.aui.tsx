@@ -227,7 +227,7 @@ const Composer: FC<{ simple?: boolean }> = ({ simple = false }) => {
         autoFocus
         aria-label="Message input"
       />
-      <ComposerAction simple={simple} />
+      {simple ? <SimpleComposerAction /> : <ComposerAction />}
     </div>
   );
 
@@ -244,7 +244,29 @@ const Composer: FC<{ simple?: boolean }> = ({ simple = false }) => {
   );
 };
 
-const ComposerAction: FC<{ simple?: boolean }> = ({ simple = false }) => {
+const SimpleComposerAction: FC = () => (
+  <AuiIf
+    condition={(state) =>
+      state.thread.isRunning && state.thread.capabilities.cancel
+    }
+  >
+    <div className="aui-simple-composer-action flex items-center justify-end">
+      <ComposerPrimitive.Cancel asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7 rounded-full"
+          aria-label="Stop generating"
+        >
+          <SquareIcon className="size-3.5 fill-current" />
+        </Button>
+      </ComposerPrimitive.Cancel>
+    </div>
+  </AuiIf>
+);
+
+const ComposerAction: FC = () => {
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
     (s) =>
@@ -254,12 +276,9 @@ const ComposerAction: FC<{ simple?: boolean }> = ({ simple = false }) => {
 
   return (
     <div
-      className={cn(
-        "aui-composer-action-wrapper relative flex items-center",
-        simple ? "justify-end" : "justify-between",
-      )}
+      className="aui-composer-action-wrapper relative flex items-center justify-between"
     >
-      {!simple && <ComposerAddAttachment />}
+      <ComposerAddAttachment />
       <div className="flex items-center gap-1.5">
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>
           <AuiIf condition={(s) => s.composer.dictation == null}>
