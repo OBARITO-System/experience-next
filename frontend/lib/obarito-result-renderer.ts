@@ -98,10 +98,9 @@ const ActionDescriptor: FC<{
     submission === "idle"
       ? actionState(result, action.pendingApproval, action.metadata?.state)
       : submission;
-  const visibleState =
-    preparedContribution
-      ? "Prepared; publication consent required"
-      : state === "pending"
+  const visibleState = preparedContribution
+    ? "Prepared; publication consent required"
+    : state === "pending"
       ? "Pending approval"
       : state === "completed"
         ? "Completed"
@@ -198,17 +197,15 @@ const ActionDescriptor: FC<{
       {
         type: "button",
         disabled:
-          (!personalProposal && !contributionProposal) ||
-          submission !== "idle",
+          (!personalProposal && !contributionProposal) || submission !== "idle",
         "aria-disabled":
-          (!personalProposal && !contributionProposal) ||
-          submission !== "idle",
+          (!personalProposal && !contributionProposal) || submission !== "idle",
         "aria-label":
           personalProposal || contributionProposal
             ? preparedContribution
               ? `${label}: grant publication consent`
               : `${label}: confirm action`
-          : `${label} is unavailable`,
+            : `${label} is unavailable`,
         onClick: () => void confirm(),
       },
       label,

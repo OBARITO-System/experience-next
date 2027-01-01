@@ -15,7 +15,10 @@
   background: #145a40;
   color: white;
   box-shadow: 0 2px 10px rgb(16 46 33 / 25%);
-  font: 700 12px/1 ui-sans-serif, system-ui, sans-serif;
+  font:
+    700 12px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
 }
 
 .obarito-map-marker-shell[data-selected="true"] {

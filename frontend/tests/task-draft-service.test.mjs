@@ -4,14 +4,10 @@ import { test } from "node:test";
 const owner = { kind: "guest", id: "guest-service" };
 
 test("task execution uses the authoritative service client without identity or history", async () => {
-  const {
-    beginTaskDraftExecution,
-    confirmTaskDraft,
-    createTaskDraft,
-  } = await import("../lib/task-draft.ts");
-  const { taskDraftServiceRequest } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { beginTaskDraftExecution, confirmTaskDraft, createTaskDraft } =
+    await import("../lib/task-draft.ts");
+  const { taskDraftServiceRequest } =
+    await import("../lib/task-draft-service.ts");
   const confirmed = confirmTaskDraft(
     createTaskDraft({
       owner,
@@ -52,9 +48,8 @@ test("completed-record child mutations require the parent ETag", async () => {
     createTaskDraft,
     settleTaskDraftExecution,
   } = await import("../lib/task-draft.ts");
-  const { taskDraftServiceRequest } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { taskDraftServiceRequest } =
+    await import("../lib/task-draft-service.ts");
   const confirmed = confirmTaskDraft(
     createTaskDraft({
       owner,
@@ -70,11 +65,15 @@ test("completed-record child mutations require the parent ETag", async () => {
     confirmed,
     confirmed.confirmation.id,
   );
-  const completed = settleTaskDraftExecution(executing, executing.execution.id, {
-    status: "completed",
-    receiptId: "receipt-1",
-    version: '"12"',
-  });
+  const completed = settleTaskDraftExecution(
+    executing,
+    executing.execution.id,
+    {
+      status: "completed",
+      receiptId: "receipt-1",
+      version: '"12"',
+    },
+  );
   const child = createCompletedRecordChange(completed, "cancel");
   const childConfirmed = confirmTaskDraft(child);
   const childExecuting = beginTaskDraftExecution(
@@ -89,14 +88,10 @@ test("completed-record child mutations require the parent ETag", async () => {
 });
 
 test("service execution claims completion only with a real receipt identifier", async () => {
-  const {
-    beginTaskDraftExecution,
-    confirmTaskDraft,
-    createTaskDraft,
-  } = await import("../lib/task-draft.ts");
-  const { executeTaskDraftService } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { beginTaskDraftExecution, confirmTaskDraft, createTaskDraft } =
+    await import("../lib/task-draft.ts");
+  const { executeTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const confirmed = confirmTaskDraft(
     createTaskDraft({
       owner,
@@ -144,9 +139,8 @@ test("persisted dispatch cursor prevents duplicate service execution", async () 
     createTaskDraft,
     saveTaskDraft,
   } = await import("../lib/task-draft.ts");
-  const { executeTaskDraftService } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { executeTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const values = new Map();
   const storage = {
     getItem: (key) => values.get(key) ?? null,
@@ -193,10 +187,8 @@ test("accepted and interrupted operations reconcile with the same idempotency ke
     createTaskDraft,
     saveTaskDraft,
   } = await import("../lib/task-draft.ts");
-  const {
-    executeTaskDraftService,
-    reconcileTaskDraftService,
-  } = await import("../lib/task-draft-service.ts");
+  const { executeTaskDraftService, reconcileTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const values = new Map();
   const storage = {
     getItem: (key) => values.get(key) ?? null,
@@ -257,10 +249,8 @@ test("live submit and newly mounted reconciliation produce one completed request
     createTaskDraft,
     saveTaskDraft,
   } = await import("../lib/task-draft.ts");
-  const {
-    executeTaskDraftService,
-    reconcileTaskDraftService,
-  } = await import("../lib/task-draft-service.ts");
+  const { executeTaskDraftService, reconcileTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const values = new Map();
   const storage = {
     getItem: (key) => values.get(key) ?? null,
@@ -329,9 +319,8 @@ test("cleared pending drafts abort execution before any service request", async 
     activeTaskDraft,
     saveTaskDraft,
   } = await import("../lib/task-draft.ts");
-  const { executeTaskDraftService } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { executeTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const values = new Map();
   const storage = {
     getItem: (key) => values.get(key) ?? null,
@@ -380,9 +369,8 @@ test("late reconciliation never reactivates a newer scoped draft", async () => {
     createTaskDraft,
     saveTaskDraft,
   } = await import("../lib/task-draft.ts");
-  const { reconcileTaskDraftService } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { reconcileTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const values = new Map();
   const storage = {
     getItem: (key) => values.get(key) ?? null,
@@ -446,14 +434,10 @@ test("late reconciliation never reactivates a newer scoped draft", async () => {
 });
 
 test("authoritative 2xx failure statuses are not misclassified as pending", async () => {
-  const {
-    beginTaskDraftExecution,
-    confirmTaskDraft,
-    createTaskDraft,
-  } = await import("../lib/task-draft.ts");
-  const { executeTaskDraftService } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { beginTaskDraftExecution, confirmTaskDraft, createTaskDraft } =
+    await import("../lib/task-draft.ts");
+  const { executeTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const confirmed = confirmTaskDraft(
     createTaskDraft({
       owner,
@@ -488,9 +472,8 @@ test("late settlement cannot overwrite a newer scoped draft revision", async () 
     createTaskDraft,
     saveTaskDraft,
   } = await import("../lib/task-draft.ts");
-  const { executeTaskDraftService } = await import(
-    "../lib/task-draft-service.ts"
-  );
+  const { executeTaskDraftService } =
+    await import("../lib/task-draft-service.ts");
   const values = new Map();
   const storage = {
     getItem: (key) => values.get(key) ?? null,
@@ -549,8 +532,7 @@ test("late settlement cannot overwrite a newer scoped draft revision", async () 
   assert.equal(current.state, "ready");
   assert.equal(
     [...values.values()].some(
-      (value) =>
-        typeof value === "string" && value.includes("late-receipt"),
+      (value) => typeof value === "string" && value.includes("late-receipt"),
     ),
     true,
   );

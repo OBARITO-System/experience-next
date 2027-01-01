@@ -66,13 +66,11 @@ test("product service client preserves structured authorization failures", async
   const { ProductServiceError, requestProductService } =
     await import("../lib/product-service-client.ts");
   await assert.rejects(
-    requestProductService(
-      { path: ["government", "applications"] },
-      async () =>
-        Response.json(
-          { code: "forbidden", detail: "Reviewer is out of jurisdiction." },
-          { status: 403 },
-        ),
+    requestProductService({ path: ["government", "applications"] }, async () =>
+      Response.json(
+        { code: "forbidden", detail: "Reviewer is out of jurisdiction." },
+        { status: 403 },
+      ),
     ),
     (error) =>
       error instanceof ProductServiceError &&

@@ -1,6 +1,9 @@
 "use client";
 
-import { requestProductService, ProductServiceError } from "@/lib/product-service-client";
+import {
+  requestProductService,
+  ProductServiceError,
+} from "@/lib/product-service-client";
 import {
   PRODUCT_SERVICES,
   type ProductServiceDefinition,
@@ -8,6 +11,7 @@ import {
 } from "@/lib/product-services";
 import {
   activeTaskDraft,
+  addTaskDraftSources,
   beginTaskDraftExecution,
   cancelTaskDraft,
   confirmTaskDraft,
@@ -16,6 +20,7 @@ import {
   getTaskDraftDefinition,
   nextTaskDraftQuestion,
   pauseTaskDraft,
+  removeTaskDraftSource,
   resumeTaskDraft,
   retryTaskDraftExecution,
   saveTaskDraft,
@@ -39,7 +44,13 @@ import {
   executeTaskDraftService,
   reconcileTaskDraftService,
 } from "@/lib/task-draft-service";
-import { WORKSPACE_CATALOG_STATUS } from "@/lib/workspace-catalog-contract";
+import {
+  workspaceCatalogContract,
+  workspaceCatalogIdempotencyKey,
+  type WorkspaceCatalogCandidate,
+  type WorkspaceCatalogResolution,
+  WorkspaceCatalogError,
+} from "@/lib/workspace-catalog-contract";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const fieldClass =
@@ -123,18 +134,6 @@ const DraftEditor = ({
     draft.state === "executing" ? draft.execution?.id : undefined,
   );
 
-  useEffect(() => {
-    setValues(draft.values);
-  }, [draft.id, draft.revision, draft.values]);
-
-  if (!definition) {
-    return (
-      <p className="text-sm text-[#7d1f3b]" role="alert">
-        This draft action is unavailable. No request has been submitted.
-      </p>
-    );
-  }
-
   const commit = async (next: TaskDraft) => {
     const persisted = await saveTaskDraft(next);
     onDraftChange(persisted);
@@ -157,10 +156,7 @@ const DraftEditor = ({
     setWorking(true);
     setNotice("");
     try {
-      const executing = beginTaskDraftExecution(
-        draft,
-        draft.confirmation.id,
-      );
+      const executing = beginTaskDraftExecution(draft, draft.confirmation.id);
       await commit(executing);
       const settled = await executeTaskDraftService(executing);
       onDraftChange(settled);
@@ -198,7 +194,7 @@ const DraftEditor = ({
     }
   };
 
-  const reconcile = async () => {
+  const reconcile = useCallback(async () => {
     setWorking(true);
     setNotice("");
     try {
@@ -219,7 +215,7 @@ const DraftEditor = ({
     } finally {
       setWorking(false);
     }
-  };
+  }, [draft, onDraftChange]);
 
   useEffect(() => {
     const executionId = draft.execution?.id;
@@ -234,8 +230,15 @@ const DraftEditor = ({
     void reconcile();
   }, [draft, reconcile]);
 
-  const terminal =
-    draft.state === "completed" || draft.state === "cancelled";
+  if (!definition) {
+    return (
+      <p className="text-sm text-[#7d1f3b]" role="alert">
+        This draft action is unavailable. No request has been submitted.
+      </p>
+    );
+  }
+
+  const terminal = draft.state === "completed" || draft.state === "cancelled";
   return (
     <section
       className="rounded-2xl border border-[#ead8dd] bg-white p-4 sm:p-6"
@@ -258,9 +261,7 @@ const DraftEditor = ({
         </div>
         <div className="text-right text-xs text-[#8d6874]">
           <p>Version {draft.revision}</p>
-          <p className="mt-1 font-medium text-[#7d1f3b]">
-            {draft.state}
-          </p>
+          <p className="mt-1 font-medium text-[#7d1f3b]">{draft.state}</p>
           <p className="mt-1 break-all">{draft.id}</p>
         </div>
       </div>
@@ -382,9 +383,7 @@ const DraftEditor = ({
             type="button"
             className={secondaryButton}
             onClick={() =>
-              void act(() =>
-                updateTaskDraft(draft, values, "manual form save"),
-              )
+              void act(() => updateTaskDraft(draft, values, "manual form save"))
             }
           >
             Save draft
@@ -425,9 +424,7 @@ const DraftEditor = ({
             disabled={working}
             onClick={() => void retry()}
           >
-            {working
-              ? "Retrying…"
-              : "Retry with the same idempotency key"}
+            {working ? "Retrying…" : "Retry with the same idempotency key"}
           </button>
         )}
         {draft.state === "executing" && (
@@ -475,9 +472,7 @@ const DraftEditor = ({
               type="button"
               className={secondaryButton}
               onClick={() =>
-                void act(() =>
-                  createCompletedRecordChange(draft, "amend"),
-                )
+                void act(() => createCompletedRecordChange(draft, "amend"))
               }
             >
               Amend completed record
@@ -486,9 +481,7 @@ const DraftEditor = ({
               type="button"
               className={secondaryButton}
               onClick={() =>
-                void act(() =>
-                  createCompletedRecordChange(draft, "cancel"),
-                )
+                void act(() => createCompletedRecordChange(draft, "cancel"))
               }
             >
               Request completed-record cancellation
@@ -502,10 +495,173 @@ const DraftEditor = ({
 
 const WorkspaceSourceFinder = ({
   draft,
+  onDraftChange,
 }: {
   draft: TaskDraft;
-  onDraftChange?: (draft: TaskDraft) => void;
+  onDraftChange: (draft: TaskDraft) => void;
 }) => {
+  const [clue, setClue] = useState("");
+  const [content, setContent] = useState("");
+  const [approximateDate, setApproximateDate] = useState("");
+  const [page, setPage] = useState("");
+  const [candidates, setCandidates] = useState<WorkspaceCatalogCandidate[]>([]);
+  const [notice, setNotice] = useState("");
+  const [ambiguity, setAmbiguity] = useState("");
+  const [resolution, setResolution] =
+    useState<WorkspaceCatalogResolution | null>(null);
+  const [busy, setBusy] = useState("");
+  const workspaceId = draft.activeWorkspaceId;
+
+  const reportCatalogError = (error: unknown) => {
+    setNotice(
+      error instanceof WorkspaceCatalogError
+        ? `${error.code}${error.detail ? `: ${error.detail}` : ""}`
+        : errorMessage(error),
+    );
+  };
+
+  const search = async () => {
+    if (!workspaceId) {
+      setNotice(
+        "Select an authorized Workspace project before searching its catalog.",
+      );
+      return;
+    }
+    if (!clue.trim() && !content.trim()) {
+      setNotice("Enter an approximate filename clue or content phrase.");
+      return;
+    }
+    setBusy("search");
+    setNotice("");
+    setAmbiguity("");
+    setResolution(null);
+    try {
+      const result = await workspaceCatalogContract.search({
+        workspaceId,
+        ...(clue.trim() ? { clue: clue.trim() } : {}),
+        ...(content.trim() ? { content: content.trim() } : {}),
+        ...(approximateDate ? { approximateDate } : {}),
+      });
+      setCandidates(result.candidates);
+      if (result.ambiguous) {
+        setAmbiguity(
+          result.ambiguityReason ??
+            `${result.candidates.length} candidates match. Choose the exact source and page.`,
+        );
+      } else if (result.candidates.length === 0) {
+        setNotice("No authorized source matched this search.");
+      }
+    } catch (error) {
+      setCandidates([]);
+      reportCatalogError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const attach = async (candidate: WorkspaceCatalogCandidate) => {
+    if (!workspaceId) return;
+    const selectedPage = page ? Number(page) : undefined;
+    if (
+      selectedPage !== undefined &&
+      (!Number.isInteger(selectedPage) || selectedPage < 1)
+    ) {
+      setNotice("The page must be a positive whole number.");
+      return;
+    }
+    setBusy(candidate.fileId);
+    setNotice("");
+    try {
+      const reference = await workspaceCatalogContract.attach({
+        workspaceId,
+        fileId: candidate.fileId,
+        expectedVersion: candidate.version,
+        selection: selectedPage !== undefined ? { page: selectedPage } : {},
+        idempotencyKey: await workspaceCatalogIdempotencyKey("attach", [
+          draft.id,
+          candidate.fileId,
+          candidate.version,
+          selectedPage ?? "matched",
+        ]),
+      });
+      const next = addTaskDraftSources(draft, [
+        {
+          id: reference.referenceId,
+          kind: "document",
+          title: candidate.filename,
+          ...reference.selection,
+          fileId: reference.fileId,
+          sourceId: reference.sourceId,
+          accountId: reference.accountId,
+          workspaceId: reference.workspaceId,
+          version: reference.version,
+          etag: reference.etag,
+        },
+      ]);
+      onDraftChange(await saveTaskDraft(next));
+      setResolution(null);
+      setNotice(`Attached ${candidate.filename} as a stable source reference.`);
+    } catch (error) {
+      reportCatalogError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const retrieve = async (sourceId: string) => {
+    const source = draft.sourceRefs.find((item) => item.id === sourceId);
+    if (!workspaceId || !source?.etag) return;
+    setBusy(sourceId);
+    setNotice("");
+    setResolution(null);
+    try {
+      setResolution(
+        await workspaceCatalogContract.retrieve({
+          workspaceId,
+          referenceId: source.id,
+          etag: source.etag,
+        }),
+      );
+    } catch (error) {
+      reportCatalogError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const revoke = async (sourceId: string) => {
+    const source = draft.sourceRefs.find((item) => item.id === sourceId);
+    if (!workspaceId || !source?.etag) return;
+    setBusy(sourceId);
+    setNotice("");
+    try {
+      try {
+        await workspaceCatalogContract.revoke({
+          workspaceId,
+          referenceId: source.id,
+          etag: source.etag,
+          idempotencyKey: await workspaceCatalogIdempotencyKey("revoke", [
+            draft.id,
+            source.id,
+          ]),
+        });
+      } catch (error) {
+        if (!(error instanceof WorkspaceCatalogError) || error.status !== 404) {
+          throw error;
+        }
+      }
+      onDraftChange(
+        await saveTaskDraft(removeTaskDraftSource(draft, source.id)),
+      );
+      setResolution(null);
+      setNotice("The stable source reference was revoked and removed.");
+    } catch (error) {
+      reportCatalogError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
   return (
     <section
       className="rounded-2xl border border-[#ead8dd] bg-white p-4 sm:p-6"
@@ -521,14 +677,175 @@ const WorkspaceSourceFinder = ({
         Search the browser-authorized Workspace by approximate clue, content,
         date, or page. No device paths or file bytes enter the draft.
       </p>
-      <p
-        className="mt-4 rounded-xl border border-[#ead8dd] bg-[#fff7f9] p-3 text-sm text-[#71545e]"
-        role="status"
+      {!workspaceId && (
+        <p
+          className="mt-4 rounded-xl border border-[#ead8dd] bg-[#fff7f9] p-3 text-sm text-[#71545e]"
+          role="status"
+        >
+          Select an authorized project above before searching the Workspace
+          catalog. Draft {draft.id} remains unchanged.
+        </p>
+      )}
+      <form
+        className="mt-4 grid gap-3 sm:grid-cols-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void search();
+        }}
       >
-        {WORKSPACE_CATALOG_STATUS} No source selection control is enabled until
-        the scoped catalog contract is cleared. Draft {draft.id} remains
-        unchanged.
-      </p>
+        <label className="grid gap-1 text-sm text-[#5c1a2d] sm:col-span-2">
+          Approximate filename clue
+          <input
+            className={fieldClass}
+            value={clue}
+            disabled={!workspaceId || busy === "search"}
+            onChange={(event) => setClue(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-1 text-sm text-[#5c1a2d] sm:col-span-2">
+          Content phrase
+          <input
+            className={fieldClass}
+            value={content}
+            disabled={!workspaceId || busy === "search"}
+            onChange={(event) => setContent(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-1 text-sm text-[#5c1a2d]">
+          Approximate date
+          <input
+            type="date"
+            className={fieldClass}
+            value={approximateDate}
+            disabled={!workspaceId || busy === "search"}
+            onChange={(event) => setApproximateDate(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-1 text-sm text-[#5c1a2d]">
+          Exact page to attach
+          <input
+            type="number"
+            min="1"
+            step="1"
+            className={fieldClass}
+            value={page}
+            disabled={!workspaceId || busy === "search"}
+            onChange={(event) => setPage(event.target.value)}
+          />
+        </label>
+        <button
+          type="submit"
+          className={`${primaryButton} sm:justify-self-start`}
+          disabled={!workspaceId || busy === "search"}
+        >
+          {busy === "search" ? "Searching…" : "Search authorized sources"}
+        </button>
+      </form>
+      {notice && (
+        <p className="mt-4 text-sm text-[#71545e]" role="status">
+          {notice}
+        </p>
+      )}
+      {ambiguity && (
+        <p className="mt-4 text-sm text-[#7d1f3b]" role="alert">
+          {ambiguity}
+        </p>
+      )}
+      {candidates.length > 0 && (
+        <ul className="mt-4 grid gap-3 lg:grid-cols-2">
+          {candidates.map((candidate) => (
+            <li
+              key={candidate.fileId}
+              className="rounded-xl border border-[#ead8dd] bg-[#fffafb] p-4"
+            >
+              <h3 className="font-semibold text-[#3d1824]">
+                {candidate.filename}
+              </h3>
+              <p className="mt-1 text-xs text-[#8d6874]">
+                Version {candidate.version} · {candidate.mediaType}
+                {candidate.pageCount ? ` · ${candidate.pageCount} pages` : ""}
+              </p>
+              {candidate.passages.slice(0, 2).map((passage, index) => (
+                <p
+                  key={`${candidate.fileId}:${passage.start}:${index}`}
+                  className="mt-2 text-sm text-[#71545e]"
+                >
+                  {passage.page ? `Page ${passage.page}: ` : ""}
+                  {passage.preview}
+                </p>
+              ))}
+              <button
+                type="button"
+                className={`${secondaryButton} mt-3`}
+                disabled={busy !== "" || !draft.permissions.canEdit}
+                onClick={() => void attach(candidate)}
+              >
+                {busy === candidate.fileId
+                  ? "Attaching…"
+                  : page
+                    ? `Attach page ${page}`
+                    : "Attach matched content"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {draft.sourceRefs.filter((source) => source.etag).length > 0 && (
+        <div className="mt-6">
+          <h3 className="text-sm font-semibold text-[#5c1a2d]">
+            Attached stable references
+          </h3>
+          <ul className="mt-2 space-y-2">
+            {draft.sourceRefs
+              .filter((source) => source.etag)
+              .map((source) => (
+                <li
+                  key={source.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#fff7f9] p-3 text-sm text-[#71545e]"
+                >
+                  <span>
+                    {source.title ?? source.id}
+                    {source.page ? ` · page ${source.page}` : ""}
+                  </span>
+                  <span className="flex gap-2">
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      disabled={busy !== ""}
+                      onClick={() => void retrieve(source.id)}
+                    >
+                      Verify selection
+                    </button>
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      disabled={busy !== "" || !draft.permissions.canEdit}
+                      onClick={() => void revoke(source.id)}
+                    >
+                      Revoke
+                    </button>
+                  </span>
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
+      {resolution && (
+        <div className="mt-4 rounded-xl border border-[#ead8dd] bg-[#fff7f9] p-4">
+          <h3 className="text-sm font-semibold text-[#5c1a2d]">
+            Verified selection: {resolution.filename}
+          </h3>
+          {resolution.passages.map((passage, index) => (
+            <p
+              key={`${resolution.referenceId}:${index}`}
+              className="mt-2 text-sm whitespace-pre-wrap text-[#71545e]"
+            >
+              {passage.page ? `Page ${passage.page}: ` : ""}
+              {passage.text}
+            </p>
+          ))}
+        </div>
+      )}
     </section>
   );
 };
@@ -562,10 +879,7 @@ const ServiceRecords = ({
         path: section.path,
         signal: controller.signal,
       });
-      if (
-        controller.signal.aborted ||
-        requestId !== requestNumber.current
-      ) {
+      if (controller.signal.aborted || requestId !== requestNumber.current) {
         return;
       }
       const items = recordsFromPayload(response.data);
@@ -576,26 +890,20 @@ const ServiceRecords = ({
           : "",
       );
     } catch (error) {
-      if (
-        controller.signal.aborted ||
-        requestId !== requestNumber.current
-      ) {
+      if (controller.signal.aborted || requestId !== requestNumber.current) {
         return;
       }
       setRecords([]);
       setNotice(errorMessage(error));
     } finally {
-      if (
-        !controller.signal.aborted &&
-        requestId === requestNumber.current
-      ) {
+      if (!controller.signal.aborted && requestId === requestNumber.current) {
         setLoading(false);
       }
     }
   }, [section.path, section.title]);
 
   useEffect(() => {
-    void load();
+    queueMicrotask(() => void load());
     return () => {
       requestNumber.current += 1;
       abort.current?.abort();
@@ -660,8 +968,7 @@ const ServiceRecords = ({
               ((definition.id === "business" &&
                 (section.id === "organizations" ||
                   section.id === "profiles")) ||
-                (definition.id === "workspace" &&
-                  section.id === "projects"));
+                (definition.id === "workspace" && section.id === "projects"));
             return (
               <li
                 key={id ?? `${title}:${index}`}
@@ -679,7 +986,7 @@ const ServiceRecords = ({
                   <p className="mt-2 text-sm text-[#71545e]">{summary}</p>
                 )}
                 {id && (
-                  <p className="mt-2 break-all text-xs text-[#8d6874]">
+                  <p className="mt-2 text-xs break-all text-[#8d6874]">
                     <code>{id}</code>
                   </p>
                 )}
@@ -716,29 +1023,20 @@ const ownerLabel = (owner: DraftOwner | undefined) =>
       ? "Authenticated account"
       : "Guest scope";
 
-export const ProductServicePage = ({
-  service,
-}: {
-  service: DraftService;
-}) => {
+export const ProductServicePage = ({ service }: { service: DraftService }) => {
   const definition = PRODUCT_SERVICES[service] as ProductServiceDefinition;
   const [owner, setOwner] = useState<DraftOwner | undefined>(() =>
     taskDraftOwnerReady() ? currentTaskDraftOwner() : undefined,
   );
-  const [activeSection, setActiveSection] = useState(
-    definition.sections[0].id,
-  );
+  const [activeSection, setActiveSection] = useState(definition.sections[0].id);
   const [draft, setDraft] = useState<TaskDraft | undefined>();
   const [notice, setNotice] = useState("");
 
-  const loadDraft = (draftOwner: DraftOwner) =>
-    setDraft(
-      activeTaskDraft(
-        draftOwner,
-        service,
-        currentTaskDraftScope(),
-      ),
-    );
+  const loadDraft = useCallback(
+    (draftOwner: DraftOwner) =>
+      setDraft(activeTaskDraft(draftOwner, service, currentTaskDraftScope())),
+    [service],
+  );
 
   useEffect(() => {
     let active = true;
@@ -781,7 +1079,7 @@ export const ProductServicePage = ({
       window.removeEventListener("obarito-task-draft-changed", draftChanged);
       window.removeEventListener("storage", storageChanged);
     };
-  }, [service]);
+  }, [loadDraft, service]);
 
   const selectedSection = useMemo(
     () =>
@@ -870,7 +1168,10 @@ export const ProductServicePage = ({
             href="/"
             className="order-2 rounded-full border border-[#d9adb9] px-3 py-1.5 text-sm font-medium text-[#7d1f3b] sm:order-3"
             onClick={() =>
-              window.localStorage.setItem("obarito-presentation", "conversation")
+              window.localStorage.setItem(
+                "obarito-presentation",
+                "conversation",
+              )
             }
           >
             Continue in Conversation
@@ -888,7 +1189,10 @@ export const ProductServicePage = ({
             <p className="mt-2 text-sm leading-6 text-[#71545e]">
               {definition.description}
             </p>
-            <nav className="mt-5 grid gap-1" aria-label={`${definition.title} sections`}>
+            <nav
+              className="mt-5 grid gap-1"
+              aria-label={`${definition.title} sections`}
+            >
               {definition.sections.map((section) => (
                 <button
                   key={section.id}
@@ -931,13 +1235,17 @@ export const ProductServicePage = ({
               className="rounded-2xl border border-[#ead8dd] bg-white p-4 text-sm text-[#71545e]"
               role="status"
             >
-              Resolving the authorized account before reading service records
-              or drafts.
+              Resolving the authorized account before reading service records or
+              drafts.
             </p>
           )}
 
           {draft ? (
-            <DraftEditor draft={draft} onDraftChange={updateDraft} />
+            <DraftEditor
+              key={`${draft.id}:${draft.revision}`}
+              draft={draft}
+              onDraftChange={updateDraft}
+            />
           ) : (
             <section className="rounded-2xl border border-dashed border-[#d9adb9] bg-white p-5">
               <h2 className="text-lg font-semibold">
@@ -960,10 +1268,7 @@ export const ProductServicePage = ({
           )}
 
           {service === "workspace" && draft && (
-            <WorkspaceSourceFinder
-              draft={draft}
-              onDraftChange={updateDraft}
-            />
+            <WorkspaceSourceFinder draft={draft} onDraftChange={updateDraft} />
           )}
         </div>
       </div>

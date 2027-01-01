@@ -19,7 +19,9 @@ export const conversationIdentityScope = (
       id.length > 160 ||
       !/^[A-Za-z0-9._:@-]+$/.test(id)
     ) {
-      throw new Error("The authenticated account has no stable scope identifier.");
+      throw new Error(
+        "The authenticated account has no stable scope identifier.",
+      );
     }
     return { kind, id };
   }

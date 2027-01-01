@@ -10,8 +10,7 @@ export const GET = (request: NextRequest) => {
       { status: 503 },
     );
   }
-  const path = request.nextUrl.searchParams.get("mode") === "create"
-    ? "/c/new"
-    : "/login";
+  const path =
+    request.nextUrl.searchParams.get("mode") === "create" ? "/c/new" : "/login";
   return NextResponse.redirect(new URL(path, EXPERIENCE_URL));
 };

@@ -57,12 +57,7 @@ export const PublicKnowledgeMap = ({
           return (
             <g key={point.publicationId}>
               <circle cx={x} cy={y} r="2.8" fill="#7d1f3b" />
-              <text
-                x={x + 3}
-                y={y - 2}
-                fill="#3d1824"
-                fontSize="3.2"
-              >
+              <text x={x + 3} y={y - 2} fill="#3d1824" fontSize="3.2">
                 {index + 1}
               </text>
               <title>
@@ -83,8 +78,8 @@ export const PublicKnowledgeMap = ({
         ))}
       </ol>
       <p className="mt-2 text-xs text-[#8a6671]">
-        Locations appear only when a contributor included an explicit public
-        map location in the reviewed profile.
+        Locations appear only when a contributor included an explicit public map
+        location in the reviewed profile.
       </p>
     </section>
   );

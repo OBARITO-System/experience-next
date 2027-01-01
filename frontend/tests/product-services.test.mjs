@@ -27,12 +27,17 @@ test("direct product routes use allowlisted real service resources", async () =>
 });
 
 test("direct route sources keep private content out of references", async () => {
-  const { createTaskDraft, addTaskDraftSources } = await import(
-    "../lib/task-draft.ts"
-  );
+  const {
+    addTaskDraftSources,
+    createTaskDraft,
+    readTaskDraft,
+    removeTaskDraftSource,
+    undoTaskDraft,
+  } = await import("../lib/task-draft.ts");
   const draft = createTaskDraft({
     owner: { kind: "authenticated", id: "account-1" },
     action: "create-workspace-task",
+    activeWorkspaceId: "workspace-1",
   });
   const next = addTaskDraftSources(draft, [
     {
@@ -52,6 +57,68 @@ test("direct route sources keep private content out of references", async () => 
     },
   ]);
   assert.equal(JSON.stringify(next.sourceRefs).includes("C:\\\\"), false);
+
+  const reference = addTaskDraftSources(draft, [
+    {
+      id: "attachment-1",
+      kind: "document",
+      title: "Quarterly report.pdf",
+      page: 2,
+      fileId: "file-1",
+      sourceId: "source-1",
+      accountId: "account-1",
+      workspaceId: "workspace-1",
+      version: 7,
+      etag: '"attachment-v7"',
+    },
+  ]);
+  assert.equal(reference.sourceRefs[0].fileId, "file-1");
+  assert.equal(reference.sourceRefs[0].etag, '"attachment-v7"');
+  assert.equal(undoTaskDraft(reference).sourceRefs.length, 0);
+  const recovered = structuredClone(reference);
+  recovered.sourceRefs[0].accountId = "account-2";
+  assert.equal(readTaskDraft(recovered, reference.owner), undefined);
+  assert.equal(
+    removeTaskDraftSource(reference, "attachment-1").sourceRefs.length,
+    0,
+  );
+  assert.throws(
+    () =>
+      addTaskDraftSources(draft, [
+        {
+          id: "attachment-2",
+          kind: "document",
+          fileId: "file-2",
+          sourceId: "source-1",
+          accountId: "account-2",
+          workspaceId: "workspace-1",
+          version: 1,
+          etag: '"wrong-account"',
+        },
+      ]),
+    /active authenticated workspace/,
+  );
+  assert.throws(
+    () =>
+      createTaskDraft({
+        owner: { kind: "authenticated", id: "account-1" },
+        action: "create-workspace-task",
+        activeWorkspaceId: "workspace-1",
+        sourceRefs: [
+          {
+            id: "attachment-3",
+            kind: "document",
+            fileId: "file-3",
+            sourceId: "source-1",
+            accountId: "account-1",
+            workspaceId: "workspace-2",
+            version: 1,
+            etag: '"wrong-workspace"',
+          },
+        ],
+      }),
+    /active authenticated workspace/,
+  );
 });
 
 test("manual pages reconcile only drafts executing at page initialization", async () => {

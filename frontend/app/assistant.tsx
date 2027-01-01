@@ -1147,34 +1147,41 @@ const LivingServicesPanel: FC<{
   const [withdrawalPreview, setWithdrawalPreview] = useState(false);
 
   useEffect(() => {
-    try {
-      const stored = sessionStorage.getItem(CONTRIBUTION_DRAFT_KEY);
-      if (stored) {
-        const draft = readContributionDraft(JSON.parse(stored));
-        if (!draft) {
-          sessionStorage.removeItem(CONTRIBUTION_DRAFT_KEY);
-          setSubmission(
-            "The saved contribution draft was invalid and was not restored.",
-          );
-        } else {
-          setContributionKind(draft.kind);
-          setContributionTitle(draft.title);
-          setContributionText(draft.text);
-          setContributionServiceType(draft.serviceType);
-          setContributionArea(draft.areaServed);
-          setContributionMapEnabled(draft.mapEnabled);
-          setContributionLatitude(draft.latitude);
-          setContributionLongitude(draft.longitude);
-          setContributionMapRadius(draft.radiusMeters);
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const stored = sessionStorage.getItem(CONTRIBUTION_DRAFT_KEY);
+        if (stored) {
+          const draft = readContributionDraft(JSON.parse(stored));
+          if (!draft) {
+            sessionStorage.removeItem(CONTRIBUTION_DRAFT_KEY);
+            setSubmission(
+              "The saved contribution draft was invalid and was not restored.",
+            );
+          } else {
+            setContributionKind(draft.kind);
+            setContributionTitle(draft.title);
+            setContributionText(draft.text);
+            setContributionServiceType(draft.serviceType);
+            setContributionArea(draft.areaServed);
+            setContributionMapEnabled(draft.mapEnabled);
+            setContributionLatitude(draft.latitude);
+            setContributionLongitude(draft.longitude);
+            setContributionMapRadius(draft.radiusMeters);
+          }
         }
+      } catch {
+        setSubmission(
+          "Contribution draft recovery is unavailable in this browser session.",
+        );
+      } finally {
+        setContributionDraftReady(true);
       }
-    } catch {
-      setSubmission(
-        "Contribution draft recovery is unavailable in this browser session.",
-      );
-    } finally {
-      setContributionDraftReady(true);
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -1422,19 +1429,14 @@ const LivingServicesPanel: FC<{
       contributionFile &&
       (contributionFile.size <= 0 ||
         contributionFile.size > 10 * 1024 * 1024 ||
-        contributionFile.type
-          .toLocaleLowerCase("en-US")
-          .startsWith("audio/"))
+        contributionFile.type.toLocaleLowerCase("en-US").startsWith("audio/"))
     ) {
       setSubmission(
         "Private file evidence must be a non-audio file no larger than 10 MB.",
       );
       return;
     }
-    if (
-      contributionKind === "business" &&
-      !contributionServiceType.trim()
-    ) {
+    if (contributionKind === "business" && !contributionServiceType.trim()) {
       setSubmission("A business service type is required.");
       return;
     }
@@ -1443,8 +1445,7 @@ const LivingServicesPanel: FC<{
     const radiusMeters = Number(contributionMapRadius);
     if (
       contributionMapEnabled &&
-      (
-        !contributionLatitude.trim() ||
+      (!contributionLatitude.trim() ||
         !contributionLongitude.trim() ||
         !Number.isFinite(latitude) ||
         latitude < -90 ||
@@ -1454,8 +1455,7 @@ const LivingServicesPanel: FC<{
         longitude > 180 ||
         !Number.isInteger(radiusMeters) ||
         radiusMeters < 100 ||
-        radiusMeters > 10_000
-      )
+        radiusMeters > 10_000)
     ) {
       setSubmission(
         "A valid public latitude, longitude and 100–10,000 metre radius are required.",

@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import { test } from "node:test";
 
-const routePath = (relative) =>
-  new URL(`../app/${relative}`, import.meta.url);
+const routePath = (relative) => new URL(`../app/${relative}`, import.meta.url);
 
 test("visible account and product links map to implemented local routes", async () => {
   for (const path of [

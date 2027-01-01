@@ -419,9 +419,8 @@ test("guest and authenticated conversation identity is isolated", async () => {
 });
 
 test("provisional conversation identities do not collide on 32-bit scope hashes", async () => {
-  const { provisionalConversationId } = await import(
-    "../lib/conversation-engine.ts"
-  );
+  const { provisionalConversationId } =
+    await import("../lib/conversation-engine.ts");
   const first = provisionalConversationId(
     { kind: "guest", id: "2xx0c720cd" },
     "thread-1",
@@ -433,10 +432,7 @@ test("provisional conversation identities do not collide on 32-bit scope hashes"
 
   assert.notEqual(first, second);
   assert.equal(
-    provisionalConversationId(
-      { kind: "guest", id: "2xx0c720cd" },
-      "thread-1",
-    ),
+    provisionalConversationId({ kind: "guest", id: "2xx0c720cd" }, "thread-1"),
     first,
   );
 });

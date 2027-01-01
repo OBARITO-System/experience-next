@@ -1,7 +1,4 @@
-import type {
-  GeoCoordinate,
-  MapSearchSort,
-} from "./model.ts";
+import type { GeoCoordinate, MapSearchSort } from "./model.ts";
 
 export type MapSearchValues = {
   query: string;

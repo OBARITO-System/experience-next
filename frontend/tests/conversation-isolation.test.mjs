@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 test("provisional conversation IDs do not collide on former 32-bit hash inputs", async () => {
-  const { provisionalConversationId } = await import(
-    "../lib/conversation-provisional.ts"
-  );
+  const { provisionalConversationId } =
+    await import("../lib/conversation-provisional.ts");
   const first = provisionalConversationId(
     { kind: "guest", id: "2xx0c720cd" },
     "thread-1",
@@ -16,10 +15,7 @@ test("provisional conversation IDs do not collide on former 32-bit hash inputs",
 
   assert.notEqual(first, second);
   assert.equal(
-    provisionalConversationId(
-      { kind: "guest", id: "2xx0c720cd" },
-      "thread-1",
-    ),
+    provisionalConversationId({ kind: "guest", id: "2xx0c720cd" }, "thread-1"),
     first,
   );
 });
@@ -28,10 +24,7 @@ test("draft owner access remains pending until authorized identity resolves", as
   const ownerModule = await import("../lib/task-draft-owner.ts");
 
   assert.equal(ownerModule.taskDraftOwnerReady(), false);
-  assert.throws(
-    () => ownerModule.currentTaskDraftOwner(),
-    /still resolving/i,
-  );
+  assert.throws(() => ownerModule.currentTaskDraftOwner(), /still resolving/i);
   const authenticated = ownerModule.draftOwnerFromUser({
     id: "account-1",
     obaritoKind: "authenticated",
@@ -45,9 +38,8 @@ test("draft owner access remains pending until authorized identity resolves", as
 });
 
 test("authenticated display names never become account scope identifiers", async () => {
-  const { conversationIdentityScope } = await import(
-    "../lib/conversation-scope.ts"
-  );
+  const { conversationIdentityScope } =
+    await import("../lib/conversation-scope.ts");
 
   assert.throws(
     () =>

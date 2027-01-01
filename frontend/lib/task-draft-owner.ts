@@ -59,11 +59,7 @@ export const configureTaskDraftOwner = (owner: DraftOwner) => {
       );
       if (raw) {
         const parsed = JSON.parse(raw) as unknown;
-        if (
-          parsed &&
-          typeof parsed === "object" &&
-          !Array.isArray(parsed)
-        ) {
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const candidate = parsed as Record<string, unknown>;
           configuredScope = {
             ...(validScopeId(candidate.activeOrganizationId)

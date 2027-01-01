@@ -15,7 +15,10 @@ test("Simple Mode renders only the brand, voice control and conversation surface
   const simpleMode = assistant.slice(simpleStart, conversationStart);
   assert.match(simpleMode, /\{brand\}/);
   assert.match(simpleMode, /<VoiceControl hideIdle \/>/);
-  assert.match(simpleMode, /<Thread simple assistantName=\{assistantName\} \/>/);
+  assert.match(
+    simpleMode,
+    /<Thread simple assistantName=\{assistantName\} \/>/,
+  );
   assert.doesNotMatch(
     simpleMode,
     /Explore|Assistant settings|\{accountName\}|<FooterActions|<NewConversationButton/,

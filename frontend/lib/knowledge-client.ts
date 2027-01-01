@@ -409,8 +409,7 @@ const readKnowledgeStructuredBusinessProfile = (
     const radiusMeters = value.mapLocation.radiusMeters;
     if (
       Object.keys(value.mapLocation).some(
-        (key) =>
-          !["latitude", "longitude", "radiusMeters"].includes(key),
+        (key) => !["latitude", "longitude", "radiusMeters"].includes(key),
       ) ||
       typeof latitude !== "number" ||
       !Number.isFinite(latitude) ||
@@ -940,10 +939,7 @@ export const requestContributionCorrection = async (
   idempotencyKey: string,
   fetcher: Fetcher = fetch,
 ) => {
-  if (
-    !validIdempotencyKey(idempotencyKey) ||
-    !validIfMatch(ifMatch)
-  ) {
+  if (!validIdempotencyKey(idempotencyKey) || !validIfMatch(ifMatch)) {
     throw new Error("The correction mutation headers are invalid.");
   }
   if (
@@ -964,7 +960,8 @@ export const requestContributionCorrection = async (
         claim.predicate.length > 200 ||
         (typeof claim.value === "string"
           ? claim.value.trim().length < 1 || claim.value.length > 4096
-          : readKnowledgeStructuredBusinessProfile(claim.value) === undefined) ||
+          : readKnowledgeStructuredBusinessProfile(claim.value) ===
+            undefined) ||
         (claim.sourceIds !== undefined &&
           (claim.sourceIds.length > 100 ||
             claim.sourceIds.some(
@@ -1011,11 +1008,7 @@ export const requestContributionCorrection = async (
   if (!prepared) {
     throw new Error("The correction preparation response is invalid.");
   }
-  return requestKnowledgeContributionConsent(
-    prepared,
-    idempotencyKey,
-    fetcher,
-  );
+  return requestKnowledgeContributionConsent(prepared, idempotencyKey, fetcher);
 };
 
 export const requestContributionWithdrawal = async (
@@ -1026,8 +1019,7 @@ export const requestContributionWithdrawal = async (
   idempotencyKey: string,
   fetcher: Fetcher = fetch,
 ) => {
-  const expectedPath =
-    `/v1/knowledge/publications/${encodeURIComponent(publicationId)}/withdraw`;
+  const expectedPath = `/v1/knowledge/publications/${encodeURIComponent(publicationId)}/withdraw`;
   if (
     action.authorized !== true ||
     action.operationId !== "withdrawKnowledgeContribution" ||
@@ -1041,18 +1033,15 @@ export const requestContributionWithdrawal = async (
   ) {
     throw new Error("The withdrawal action is not authorized.");
   }
-  return fetcher(
-    `/api/knowledge${action.path}`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "idempotency-key": idempotencyKey,
-        ...(ifMatch ? { "if-match": ifMatch } : {}),
-      },
-      body: JSON.stringify({
-        reason: reason.trim(),
-      }),
+  return fetcher(`/api/knowledge${action.path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+      ...(ifMatch ? { "if-match": ifMatch } : {}),
     },
-  );
+    body: JSON.stringify({
+      reason: reason.trim(),
+    }),
+  });
 };

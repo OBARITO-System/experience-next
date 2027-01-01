@@ -12,14 +12,8 @@ import {
   readConversationLinkPayload,
   type ConversationLink,
 } from "./generation-protocol.ts";
-import {
-  conversationIdentityScope,
-  type ConversationIdentityScope,
-} from "./conversation-scope.ts";
-import {
-  isProvisionalConversationId,
-  provisionalConversationId,
-} from "./conversation-provisional.ts";
+import { type ConversationIdentityScope } from "./conversation-scope.ts";
+import { isProvisionalConversationId } from "./conversation-provisional.ts";
 
 export {
   readGenerationStart,

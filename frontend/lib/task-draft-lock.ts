@@ -1,9 +1,6 @@
 const processLocks = new Map<string, Promise<void>>();
 
-const processLock = async <T,>(
-  key: string,
-  operation: () => T | Promise<T>,
-) => {
+const processLock = async <T>(key: string, operation: () => T | Promise<T>) => {
   const previous = processLocks.get(key) ?? Promise.resolve();
   let release = () => {};
   const gate = new Promise<void>((resolve) => {
@@ -23,7 +20,7 @@ const processLock = async <T,>(
 export const taskDraftLockKey = (ownerKey: string, scopeKey: string) =>
   `obarito-task-draft:${ownerKey}:${scopeKey}`;
 
-export const withTaskDraftLock = async <T,>(
+export const withTaskDraftLock = async <T>(
   ownerKey: string,
   scopeKey: string,
   operation: () => T | Promise<T>,

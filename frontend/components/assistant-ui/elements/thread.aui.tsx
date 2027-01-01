@@ -275,9 +275,7 @@ const ComposerAction: FC = () => {
   );
 
   return (
-    <div
-      className="aui-composer-action-wrapper relative flex items-center justify-between"
-    >
+    <div className="aui-composer-action-wrapper relative flex items-center justify-between">
       <ComposerAddAttachment />
       <div className="flex items-center gap-1.5">
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>

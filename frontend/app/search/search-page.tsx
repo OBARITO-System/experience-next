@@ -12,7 +12,8 @@ import { publicKnowledgeSearchUrl } from "@/lib/knowledge-gateway";
 import { PublicKnowledgeMap } from "@/components/public-knowledge-map";
 import { useEffect, useRef, useState } from "react";
 
-const field = "rounded-xl border border-[#d9adb9] bg-white px-3 py-2.5 text-sm text-[#3d1824]";
+const field =
+  "rounded-xl border border-[#d9adb9] bg-white px-3 py-2.5 text-sm text-[#3d1824]";
 const button =
   "rounded-xl border border-[#a84c69] bg-[#7d1f3b] px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50";
 
@@ -20,7 +21,8 @@ const currentSearch = () => {
   const params = new URLSearchParams(window.location.search);
   return {
     q: params.get("q") ?? "",
-    language: params.get("language") ?? navigator.language?.slice(0, 35) ?? "en",
+    language:
+      params.get("language") ?? navigator.language?.slice(0, 35) ?? "en",
     kind: params.get("kind") ?? "",
     serviceType: params.get("serviceType") ?? "",
     areaServed: params.get("areaServed") ?? "",
@@ -231,10 +233,13 @@ export const PublicKnowledgeSearchPage = () => {
   };
 
   useEffect(() => {
-    const initial = currentSearch();
-    setValues(initial);
-    if (initial.q) {
-      const controller = new AbortController();
+    let active = true;
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!active) return;
+      const initial = currentSearch();
+      setValues(initial);
+      if (!initial.q) return;
       abort.current = controller;
       setLoading(true);
       void fetch(
@@ -269,7 +274,11 @@ export const PublicKnowledgeSearchPage = () => {
         .finally(() => {
           if (!controller.signal.aborted) setLoading(false);
         });
-    }
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
 
   const toggleComparison = (entityId: string) => {
@@ -439,15 +448,16 @@ export const PublicKnowledgeSearchPage = () => {
           </div>
         </form>
         {error && (
-          <p className="rounded-xl bg-[#fff0f3] p-3 text-sm text-[#8b163b]" role="alert">
+          <p
+            className="rounded-xl bg-[#fff0f3] p-3 text-sm text-[#8b163b]"
+            role="alert"
+          >
             {error}
           </p>
         )}
         <section aria-live="polite" className="space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-[#71545e]">
-              {results.length} results
-            </p>
+            <p className="text-sm text-[#71545e]">{results.length} results</p>
             <button
               className={button}
               type="button"

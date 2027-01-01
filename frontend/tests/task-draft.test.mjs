@@ -13,11 +13,8 @@ const createMemoryStorage = () => {
 };
 
 test("Rahman electrical registration extracts out-of-order values and asks one useful question", async () => {
-  const {
-    applyTaskDraftInput,
-    createTaskDraft,
-    taskDraftReadback,
-  } = await import("../lib/task-draft.ts");
+  const { applyTaskDraftInput, createTaskDraft, taskDraftReadback } =
+    await import("../lib/task-draft.ts");
   const draft = createTaskDraft({
     owner,
     action: "register-business",
@@ -53,10 +50,8 @@ test("Rahman electrical registration extracts out-of-order values and asks one u
 });
 
 test("explicit corrections replace values and edited messages remove stale extraction", async () => {
-  const {
-    applyTaskDraftInput,
-    createTaskDraft,
-  } = await import("../lib/task-draft.ts");
+  const { applyTaskDraftInput, createTaskDraft } =
+    await import("../lib/task-draft.ts");
   let draft = createTaskDraft({
     owner,
     action: "register-business",
@@ -95,10 +90,8 @@ test("explicit corrections replace values and edited messages remove stale extra
 });
 
 test("contradictions are clarified without silently replacing known values", async () => {
-  const {
-    applyTaskDraftInput,
-    createTaskDraft,
-  } = await import("../lib/task-draft.ts");
+  const { applyTaskDraftInput, createTaskDraft } =
+    await import("../lib/task-draft.ts");
   let draft = createTaskDraft({
     owner,
     action: "register-business",
@@ -108,11 +101,7 @@ test("contradictions are clarified without silently replacing known values", asy
     "Register Rahman electrical shop in Laksam.",
     "message-1",
   );
-  draft = applyTaskDraftInput(
-    draft,
-    "The service area is Dhaka.",
-    "message-2",
-  );
+  draft = applyTaskDraftInput(draft, "The service area is Dhaka.", "message-2");
 
   assert.equal(draft.values.serviceArea, "Laksam");
   assert.deepEqual(draft.uncertain, ["serviceArea"]);
@@ -144,11 +133,7 @@ test("confirmation rejects stale revisions and execution is idempotent", async (
   );
 
   assert.throws(
-    () =>
-      beginTaskDraftExecution(
-        changed,
-        confirmed.confirmation.id,
-      ),
+    () => beginTaskDraftExecution(changed, confirmed.confirmation.id),
     /stale/,
   );
 
@@ -160,11 +145,7 @@ test("confirmation rejects stale revisions and execution is idempotent", async (
   assert.equal(executing.state, "executing");
   assert.equal(executing.execution.idempotencyKey.startsWith("obarito-"), true);
   assert.throws(
-    () =>
-      beginTaskDraftExecution(
-        executing,
-        reconfirmed.confirmation.id,
-      ),
+    () => beginTaskDraftExecution(executing, reconfirmed.confirmation.id),
     /stale/,
   );
 });
@@ -258,7 +239,10 @@ test("scoped persistence rejects private paths, secrets, cross-account records, 
   await saveTaskDraft(draft, storage);
 
   assert.equal(activeTaskDraft(owner, undefined, storage).id, draft.id);
-  assert.equal(listTaskDrafts({ kind: "guest", id: "other" }, storage).length, 0);
+  assert.equal(
+    listTaskDrafts({ kind: "guest", id: "other" }, storage).length,
+    0,
+  );
   assert.equal(
     readTaskDraft(draft, { kind: "authenticated", id: "other" }),
     undefined,
@@ -326,12 +310,8 @@ test("failed execution retries with the same idempotency key", async () => {
 });
 
 test("scope isolation keeps owner, organization, and workspace indexes distinct", async () => {
-  const {
-    activeTaskDraft,
-    createTaskDraft,
-    listTaskDrafts,
-    saveTaskDraft,
-  } = await import("../lib/task-draft.ts");
+  const { activeTaskDraft, createTaskDraft, listTaskDrafts, saveTaskDraft } =
+    await import("../lib/task-draft.ts");
   const storage = createMemoryStorage();
   const base = createTaskDraft({
     owner,
@@ -368,9 +348,10 @@ test("scope isolation keeps owner, organization, and workspace indexes distinct"
     ),
     undefined,
   );
-  assert.deepEqual(listTaskDrafts(owner, {}, storage).map((item) => item.id), [
-    base.id,
-  ]);
+  assert.deepEqual(
+    listTaskDrafts(owner, {}, storage).map((item) => item.id),
+    [base.id],
+  );
 });
 
 test("payload mutations invalidate confirmation and terminal operations reject edits", async () => {
@@ -400,11 +381,7 @@ test("payload mutations invalidate confirmation and terminal operations reject e
   assert.equal(changed.state, "ready");
   assert.equal(changed.confirmation, undefined);
   assert.throws(
-    () =>
-      beginTaskDraftExecution(
-        changed,
-        confirmed.confirmation.id,
-      ),
+    () => beginTaskDraftExecution(changed, confirmed.confirmation.id),
     /stale/,
   );
 
@@ -422,16 +399,15 @@ test("payload mutations invalidate confirmation and terminal operations reject e
 });
 
 test("draft content rejects local paths and credential-like source metadata", async () => {
-  const {
-    createTaskDraft,
-    updateTaskDraft,
-  } = await import("../lib/task-draft.ts");
+  const { createTaskDraft, updateTaskDraft } =
+    await import("../lib/task-draft.ts");
   const draft = createTaskDraft({
     owner,
     action: "register-business",
   });
   assert.throws(
-    () => updateTaskDraft(draft, { notes: "Open C:\\Users\\work\\private.txt" }),
+    () =>
+      updateTaskDraft(draft, { notes: "Open C:\\Users\\work\\private.txt" }),
     /credentials and recovery secrets/i,
   );
   assert.throws(
@@ -476,11 +452,15 @@ test("completed conversational mutations remain immutable child requests", async
     confirmed,
     confirmed.confirmation.id,
   );
-  const completed = settleTaskDraftExecution(executing, executing.execution.id, {
-    status: "completed",
-    receiptId: "receipt-child-1",
-    version: '"7"',
-  });
+  const completed = settleTaskDraftExecution(
+    executing,
+    executing.execution.id,
+    {
+      status: "completed",
+      receiptId: "receipt-child-1",
+      version: '"7"',
+    },
+  );
   await saveTaskDraft(completed, storage);
 
   const result = await processConversationDraftInput(
@@ -498,11 +478,8 @@ test("completed conversational mutations remain immutable child requests", async
 });
 
 test("an active draft does not consume unrelated chat or public search intent", async () => {
-  const {
-    createTaskDraft,
-    processConversationDraftInput,
-    saveTaskDraft,
-  } = await import("../lib/task-draft.ts");
+  const { createTaskDraft, processConversationDraftInput, saveTaskDraft } =
+    await import("../lib/task-draft.ts");
   const storage = createMemoryStorage();
   await saveTaskDraft(
     createTaskDraft({
@@ -516,33 +493,39 @@ test("an active draft does not consume unrelated chat or public search intent", 
   );
 
   assert.equal(
-    (await processConversationDraftInput(
-      "Find public electrical services in Laksam",
-      owner,
-      "search-message",
-      {},
-      storage,
-    )).handled,
+    (
+      await processConversationDraftInput(
+        "Find public electrical services in Laksam",
+        owner,
+        "search-message",
+        {},
+        storage,
+      )
+    ).handled,
     false,
   );
   assert.equal(
-    (await processConversationDraftInput(
-      "What is the weather today?",
-      owner,
-      "general-message",
-      {},
-      storage,
-    )).handled,
+    (
+      await processConversationDraftInput(
+        "What is the weather today?",
+        owner,
+        "general-message",
+        {},
+        storage,
+      )
+    ).handled,
     false,
   );
   assert.equal(
-    (await processConversationDraftInput(
-      "The service area is Laksam.",
-      owner,
-      "field-message",
-      {},
-      storage,
-    )).handled,
+    (
+      await processConversationDraftInput(
+        "The service area is Laksam.",
+        owner,
+        "field-message",
+        {},
+        storage,
+      )
+    ).handled,
     true,
   );
 });
@@ -576,7 +559,10 @@ test("persisted history restores exact confirmation and rejects unsafe snapshots
   });
   await saveTaskDraft(changed, storage);
   const recovered = activeTaskDraft(owner, undefined, {}, storage);
-  assert.equal(recovered.history.at(-1).snapshot.confirmation.id, confirmed.confirmation.id);
+  assert.equal(
+    recovered.history.at(-1).snapshot.confirmation.id,
+    confirmed.confirmation.id,
+  );
   const undone = undoTaskDraft(recovered);
   assert.equal(undone.state, "ready");
   assert.equal(undone.confirmation, undefined);
@@ -648,14 +634,8 @@ test("stale tab writes cannot replace an immutable started execution", async () 
       },
     }),
   );
-  const pending = beginTaskDraftExecution(
-    confirmed,
-    confirmed.confirmation.id,
-  );
-  const started = markTaskDraftExecutionStarted(
-    pending,
-    pending.execution.id,
-  );
+  const pending = beginTaskDraftExecution(confirmed, confirmed.confirmation.id);
+  const started = markTaskDraftExecutionStarted(pending, pending.execution.id);
   await saveTaskDraft(started, storage);
   const staleEdit = updateTaskDraft(confirmed, {
     serviceArea: "Cumilla",
@@ -668,12 +648,8 @@ test("stale tab writes cannot replace an immutable started execution", async () 
 });
 
 test("a stale editable tab cannot resurrect a cancelled draft", async () => {
-  const {
-    cancelTaskDraft,
-    createTaskDraft,
-    saveTaskDraft,
-    updateTaskDraft,
-  } = await import("../lib/task-draft.ts");
+  const { cancelTaskDraft, createTaskDraft, saveTaskDraft, updateTaskDraft } =
+    await import("../lib/task-draft.ts");
   const storage = createMemoryStorage();
   const draft = createTaskDraft({
     owner,
@@ -721,27 +697,17 @@ test("owner lock serializes stale and receipt writers without losing the receipt
       },
     }),
   );
-  const pending = beginTaskDraftExecution(
-    confirmed,
-    confirmed.confirmation.id,
-  );
+  const pending = beginTaskDraftExecution(confirmed, confirmed.confirmation.id);
   await saveTaskDraft(pending, storage);
-  const started = markTaskDraftExecutionStarted(
-    pending,
-    pending.execution.id,
-  );
+  const started = markTaskDraftExecutionStarted(pending, pending.execution.id);
   const staleEdit = updateTaskDraft(confirmed, {
     taskTitle: "Stale edit",
   });
-  const completed = settleTaskDraftExecution(
-    started,
-    started.execution.id,
-    {
-      status: "completed",
-      receiptId: "receipt-atomic",
-      version: '"5"',
-    },
-  );
+  const completed = settleTaskDraftExecution(started, started.execution.id, {
+    status: "completed",
+    receiptId: "receipt-atomic",
+    version: '"5"',
+  });
 
   const results = await Promise.allSettled([
     saveTaskDraft(completed, storage, { executionCommit: true }),

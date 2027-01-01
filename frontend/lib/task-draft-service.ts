@@ -99,7 +99,13 @@ const statusText = (value: unknown) => {
 
 const receiptId = (value: unknown) => {
   if (!record(value)) return;
-  for (const key of ["receiptId", "requestId", "submissionId", "taskId", "id"]) {
+  for (const key of [
+    "receiptId",
+    "requestId",
+    "submissionId",
+    "taskId",
+    "id",
+  ]) {
     if (typeof value[key] === "string") return value[key];
   }
 };
@@ -137,9 +143,7 @@ const serviceSettlement = (
   return settleTaskDraftExecution(
     draft,
     executionId,
-    status === "completed" ||
-      status === "succeeded" ||
-      status === "success"
+    status === "completed" || status === "succeeded" || status === "success"
       ? receipt
         ? {
             status: "completed",
@@ -180,15 +184,10 @@ const quarantineSettlement = (
   );
 };
 
-const withDispatchLock = async <T,>(
+const withDispatchLock = async <T>(
   draft: TaskDraft,
   operation: () => T | Promise<T>,
-) =>
-  withTaskDraftLock(
-    taskDraftOwnerKey(draft.owner),
-    "all-scopes",
-    operation,
-  );
+) => withTaskDraftLock(taskDraftOwnerKey(draft.owner), "all-scopes", operation);
 
 const persistExecutionResult = (
   expected: TaskDraft,

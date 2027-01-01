@@ -1,8 +1,4 @@
-import type {
-  GeoPlace,
-  MapSearchProvider,
-  MapSearchRecord,
-} from "./model.ts";
+import type { GeoPlace, MapSearchProvider, MapSearchRecord } from "./model.ts";
 import { filterMapRecords } from "./geometry.ts";
 
 export const FIXTURE_PLACES: GeoPlace[] = [

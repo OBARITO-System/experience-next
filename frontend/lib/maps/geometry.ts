@@ -21,8 +21,7 @@ export const wrapLongitude = (longitude: number) =>
 export const distanceKm = (from: GeoCoordinate, to: GeoCoordinate) => {
   const latitude1 = from.latitude * DEGREES_TO_RADIANS;
   const latitude2 = to.latitude * DEGREES_TO_RADIANS;
-  const latitudeDelta =
-    (to.latitude - from.latitude) * DEGREES_TO_RADIANS;
+  const latitudeDelta = (to.latitude - from.latitude) * DEGREES_TO_RADIANS;
   const longitudeDelta =
     wrapLongitude(to.longitude - from.longitude) * DEGREES_TO_RADIANS;
   const haversine =
@@ -41,13 +40,12 @@ export const boundingBoxForRadius = (
   center: GeoCoordinate,
   radiusKm: number,
 ): GeoBoundingBox => {
-  const latitudeDelta = (radiusKm / EARTH_RADIUS_KM) / DEGREES_TO_RADIANS;
+  const latitudeDelta = radiusKm / EARTH_RADIUS_KM / DEGREES_TO_RADIANS;
   const longitudeScale = Math.max(
     Math.cos(center.latitude * DEGREES_TO_RADIANS),
     0.01,
   );
-  const longitudeDelta =
-    latitudeDelta / longitudeScale;
+  const longitudeDelta = latitudeDelta / longitudeScale;
   return {
     north: Math.min(90, center.latitude + latitudeDelta),
     south: Math.max(-90, center.latitude - latitudeDelta),
@@ -63,8 +61,7 @@ export const containsCoordinate = (
   const longitudeMatches =
     bbox.west <= bbox.east
       ? coordinate.longitude >= bbox.west && coordinate.longitude <= bbox.east
-      : coordinate.longitude >= bbox.west ||
-        coordinate.longitude <= bbox.east;
+      : coordinate.longitude >= bbox.west || coordinate.longitude <= bbox.east;
   return (
     coordinate.latitude >= bbox.south &&
     coordinate.latitude <= bbox.north &&
@@ -72,9 +69,7 @@ export const containsCoordinate = (
   );
 };
 
-export const centerOfBoundingBox = (
-  bbox: GeoBoundingBox,
-): GeoCoordinate => ({
+export const centerOfBoundingBox = (bbox: GeoBoundingBox): GeoCoordinate => ({
   latitude: (bbox.north + bbox.south) / 2,
   longitude:
     Math.atan2(
@@ -127,8 +122,9 @@ export const filterMapRecords = (
     .filter((term) => term.length > 2)
     .slice(0, 12);
   const category = filter.category?.trim().toLocaleLowerCase();
-  const administrativeArea =
-    filter.administrativeArea?.trim().toLocaleLowerCase();
+  const administrativeArea = filter.administrativeArea
+    ?.trim()
+    .toLocaleLowerCase();
   const matching = records.filter((record) => {
     if (
       query?.length &&
@@ -162,8 +158,7 @@ export const filterMapRecords = (
     if (
       filter.center &&
       filter.radiusKm !== undefined &&
-      (!coordinate ||
-        distanceKm(filter.center, coordinate) > filter.radiusKm)
+      (!coordinate || distanceKm(filter.center, coordinate) > filter.radiusKm)
     ) {
       return false;
     }
@@ -247,9 +242,7 @@ export const clusterMapRecords = (
     const latitude = Math.max(-85.0511, Math.min(85.0511, coordinate.latitude));
     const sinLatitude = Math.sin(latitude * DEGREES_TO_RADIANS);
     const y =
-      (0.5 -
-        Math.log((1 + sinLatitude) / (1 - sinLatitude)) /
-          (4 * Math.PI)) *
+      (0.5 - Math.log((1 + sinLatitude) / (1 - sinLatitude)) / (4 * Math.PI)) *
       scale;
     const key = `${Math.floor(x / cellPixels)}:${Math.floor(y / cellPixels)}`;
     const group = cells.get(key);
@@ -280,7 +273,10 @@ export const clusterMapRecords = (
       { latitude: 0, sine: 0, cosine: 0 },
     );
     return {
-      id: group.map((record) => record.id).sort().join("|"),
+      id: group
+        .map((record) => record.id)
+        .sort()
+        .join("|"),
       coordinate: {
         latitude: center.latitude,
         longitude: Math.atan2(center.sine, center.cosine) / DEGREES_TO_RADIANS,

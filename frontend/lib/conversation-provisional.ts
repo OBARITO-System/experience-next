@@ -11,10 +11,7 @@ const browserStorage = () => {
   }
 };
 
-const registryKey = (
-  scope: ConversationIdentityScope,
-  threadId: string,
-) =>
+const registryKey = (scope: ConversationIdentityScope, threadId: string) =>
   `obarito-provisional-conversation:${encodeURIComponent(
     JSON.stringify([scope.kind, scope.id, threadId]),
   )}`;
