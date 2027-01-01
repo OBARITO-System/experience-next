@@ -255,6 +255,11 @@ export const executeTaskDraftService = async (
       taskDraftScope(draft),
       effectiveStorage,
     );
+    if (effectiveStorage && !current) {
+      throw new Error(
+        "The exact draft was cleared before execution; no request was sent.",
+      );
+    }
     if (
       current &&
       (current.id !== draft.id ||
@@ -340,6 +345,11 @@ export const reconcileTaskDraftService = async (
       taskDraftScope(draft),
       effectiveStorage,
     );
+    if (effectiveStorage && !current) {
+      throw new Error(
+        "The exact draft was cleared before reconciliation; no request was sent.",
+      );
+    }
     if (
       current &&
       (current.id !== draft.id ||

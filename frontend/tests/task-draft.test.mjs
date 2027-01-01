@@ -754,3 +754,63 @@ test("owner lock serializes stale and receipt writers without losing the receipt
   assert.equal(current.state, "completed");
 });
 
+test("clear tombstones reject resurrection and expire with bounded retention", async () => {
+  const {
+    activeTaskDraft,
+    cancelTaskDraft,
+    clearTaskDraft,
+    createTaskDraft,
+    saveTaskDraft,
+    taskDraftStoreKey,
+    TASK_DRAFT_TOMBSTONE_LIMIT,
+    updateTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  const draft = createTaskDraft({
+    owner,
+    action: "register-business",
+    values: {
+      businessName: "Rahman Electrical",
+      contactName: "Rahman",
+      serviceType: "Electrical services",
+      serviceArea: "Laksam",
+    },
+  });
+  const stale = updateTaskDraft(draft, { serviceArea: "Cumilla" });
+  await saveTaskDraft(cancelTaskDraft(draft), storage);
+  await clearTaskDraft(owner, draft.id, storage);
+
+  await assert.rejects(
+    () => saveTaskDraft(stale, storage),
+    /cleared draft generation/,
+  );
+  assert.equal(activeTaskDraft(owner, undefined, {}, storage), undefined);
+
+  const storeKey = taskDraftStoreKey(owner);
+  const persisted = JSON.parse(storage.getItem(storeKey));
+  persisted.tombstones[draft.id].expiresAt = new Date(0).toISOString();
+  storage.setItem(storeKey, JSON.stringify(persisted));
+  await saveTaskDraft(stale, storage);
+  assert.equal(activeTaskDraft(owner, undefined, {}, storage).id, draft.id);
+
+  for (let index = 0; index < TASK_DRAFT_TOMBSTONE_LIMIT + 8; index += 1) {
+    const item = createTaskDraft({
+      owner,
+      action: "register-business",
+      values: {
+        businessName: `Shop ${index}`,
+        contactName: "Rahman",
+        serviceType: "Electrical services",
+        serviceArea: "Laksam",
+      },
+    });
+    await saveTaskDraft(item, storage);
+    await clearTaskDraft(owner, item.id, storage);
+  }
+  const bounded = JSON.parse(storage.getItem(storeKey));
+  assert.equal(
+    Object.keys(bounded.tombstones).length,
+    TASK_DRAFT_TOMBSTONE_LIMIT,
+  );
+});
+

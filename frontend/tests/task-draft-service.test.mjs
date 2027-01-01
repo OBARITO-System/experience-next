@@ -320,6 +320,58 @@ test("live submit and newly mounted reconciliation produce one completed request
   );
 });
 
+test("cleared pending drafts abort execution before any service request", async () => {
+  const {
+    beginTaskDraftExecution,
+    clearTaskDraft,
+    confirmTaskDraft,
+    createTaskDraft,
+    activeTaskDraft,
+    saveTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const { executeTaskDraftService } = await import(
+    "../lib/task-draft-service.ts"
+  );
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "create-workspace-task",
+      values: {
+        taskTitle: "Review request",
+        taskDetails: "Inspect the request.",
+        projectReference: "project-1",
+      },
+    }),
+  );
+  const executing = beginTaskDraftExecution(
+    confirmed,
+    confirmed.confirmation.id,
+  );
+  await saveTaskDraft(executing, storage);
+  await clearTaskDraft(owner, executing.id, storage);
+  let requests = 0;
+
+  await assert.rejects(
+    () =>
+      executeTaskDraftService(executing, {
+        storage,
+        requester: async () => {
+          requests += 1;
+          return { data: { status: "completed" } };
+        },
+      }),
+    /cleared before execution/i,
+  );
+  assert.equal(requests, 0);
+  assert.equal(activeTaskDraft(owner, undefined, {}, storage), undefined);
+});
+
 test("late reconciliation never reactivates a newer scoped draft", async () => {
   const {
     activeTaskDraft,

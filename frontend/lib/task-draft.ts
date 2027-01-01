@@ -2,6 +2,8 @@ import { withTaskDraftLock } from "./task-draft-lock.ts";
 
 export const TASK_DRAFT_SCHEMA_VERSION = 1 as const;
 export const TASK_DRAFT_STORE_PREFIX = "obarito:task-drafts:v1:";
+export const TASK_DRAFT_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const TASK_DRAFT_TOMBSTONE_LIMIT = 64;
 
 export type DraftService =
   | "business"
@@ -1527,18 +1529,28 @@ export const readTaskDraft = (
 
 export type TaskDraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+export type TaskDraftTombstone = {
+  generation: string;
+  revision: number;
+  terminalStatus: "completed" | "cancelled" | "failed" | "deleted";
+  clearedAt: string;
+  expiresAt: string;
+};
+
 type TaskDraftIndex = {
   activeByScope: Record<string, string>;
   drafts: TaskDraft[];
+  tombstones: Record<string, TaskDraftTombstone>;
 };
 
 const readDraftIndex = (
   owner: DraftOwner,
   storage?: TaskDraftStorage,
 ): TaskDraftIndex => {
-  if (!storage) return { activeByScope: {}, drafts: [] };
+  if (!storage)
+    return { activeByScope: {}, drafts: [], tombstones: {} };
   const raw = storage.getItem(taskDraftStoreKey(owner));
-  if (!raw) return { activeByScope: {}, drafts: [] };
+  if (!raw) return { activeByScope: {}, drafts: [], tombstones: {} };
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (
@@ -1547,7 +1559,7 @@ const readDraftIndex = (
       (parsed.activeByScope !== undefined &&
         !isRecord(parsed.activeByScope))
     ) {
-      return { activeByScope: {}, drafts: [] };
+      return { activeByScope: {}, drafts: [], tombstones: {} };
     }
     const drafts = parsed.drafts.flatMap((draft) => {
       const valid = readTaskDraft(draft, owner);
@@ -1565,9 +1577,47 @@ const readDraftIndex = (
     ) {
       activeByScope[taskDraftScopeKey()] = parsed.activeId;
     }
-    return { activeByScope, drafts };
+    const tombstones: Record<string, TaskDraftTombstone> = {};
+    if (isRecord(parsed.tombstones)) {
+      const now = Date.now();
+      for (const [draftId, candidate] of Object.entries(
+        parsed.tombstones,
+      )) {
+        if (
+          !boundedId(draftId) ||
+          !isRecord(candidate) ||
+          candidate.generation !== draftId ||
+          !Number.isInteger(candidate.revision) ||
+          (candidate.revision as number) < 0 ||
+          ![
+            "completed",
+            "cancelled",
+            "failed",
+            "deleted",
+          ].includes(candidate.terminalStatus as string) ||
+          typeof candidate.clearedAt !== "string" ||
+          typeof candidate.expiresAt !== "string"
+        ) {
+          continue;
+        }
+        const expiresAt = Date.parse(candidate.expiresAt);
+        if (!Number.isFinite(expiresAt) || expiresAt <= now) continue;
+        tombstones[draftId] = {
+          generation: draftId,
+          revision: candidate.revision as number,
+          terminalStatus: candidate.terminalStatus as
+            | "completed"
+            | "cancelled"
+            | "failed"
+            | "deleted",
+          clearedAt: candidate.clearedAt,
+          expiresAt: candidate.expiresAt,
+        };
+      }
+    }
+    return { activeByScope, drafts, tombstones };
   } catch {
-    return { activeByScope: {}, drafts: [] };
+    return { activeByScope: {}, drafts: [], tombstones: {} };
   }
 };
 
@@ -1579,6 +1629,18 @@ const browserStorage = () => {
     return;
   }
 };
+
+const boundedTombstones = (
+  tombstones: Record<string, TaskDraftTombstone>,
+) =>
+  Object.fromEntries(
+    Object.entries(tombstones)
+      .sort(
+        ([, left], [, right]) =>
+          Date.parse(right.clearedAt) - Date.parse(left.clearedAt),
+      )
+      .slice(0, TASK_DRAFT_TOMBSTONE_LIMIT),
+  );
 
 export const listTaskDrafts = (
   owner: DraftOwner,
@@ -1638,6 +1700,11 @@ export const commitTaskDraftPersistence = (
   const valid = readTaskDraft(draft, draft.owner);
   if (!valid) throw new Error("The draft cannot be persisted safely.");
   const index = readDraftIndex(draft.owner, storage);
+  if (index.tombstones[valid.id]) {
+    throw new Error(
+      "A cleared draft generation cannot be recreated by a stale writer.",
+    );
+  }
   const current = index.drafts.find(
     (candidate) => candidate.id === valid.id,
   );
@@ -1686,6 +1753,7 @@ export const commitTaskDraftPersistence = (
           : { [scopeKey]: valid.id }),
       },
       drafts: [...drafts, valid].slice(-20),
+      tombstones: boundedTombstones(index.tombstones),
     }),
   );
   if (typeof window !== "undefined") {
@@ -1717,18 +1785,43 @@ const commitTaskDraftClear = (
   if (!storage) return;
   const index = readDraftIndex(owner, storage);
   const removing = index.drafts.find((draft) => draft.id === draftId);
+  if (!removing) return;
   const activeByScope = { ...index.activeByScope };
-  if (removing) {
-    const key = taskDraftScopeKey(taskDraftScope(removing));
-    if (activeByScope[key] === draftId) delete activeByScope[key];
-  }
+  const key = taskDraftScopeKey(taskDraftScope(removing));
+  if (activeByScope[key] === draftId) delete activeByScope[key];
+  const now = Date.now();
+  const tombstones = {
+    ...index.tombstones,
+    [removing.id]: {
+      generation: removing.id,
+      revision: removing.revision,
+      terminalStatus:
+        removing.state === "completed" ||
+        removing.state === "cancelled" ||
+        removing.state === "failed"
+          ? removing.state
+          : ("deleted" as const),
+      clearedAt: new Date(now).toISOString(),
+      expiresAt: new Date(
+        now + TASK_DRAFT_TOMBSTONE_TTL_MS,
+      ).toISOString(),
+    },
+  };
   storage.setItem(
     taskDraftStoreKey(owner),
     JSON.stringify({
       activeByScope,
       drafts: index.drafts.filter((draft) => draft.id !== draftId),
+      tombstones: boundedTombstones(tombstones),
     }),
   );
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("obarito-task-draft-changed", {
+        detail: { draftId, owner, cleared: true },
+      }),
+    );
+  }
 };
 
 export const clearTaskDraft = async (
