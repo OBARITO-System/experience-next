@@ -413,7 +413,8 @@ test("server-described correction and withdrawal actions execute exact protected
         revisionId: "revision-1",
         ifMatch: '"4"',
         createdAt: "2027-01-01T00:00:00Z",
-        entity: { label: "Dhaka service" },
+        entity: { id: "entity-1", label: "Dhaka service", version: 4 },
+        publication: { id: "publication-1", version: 3 },
         claim: {
           value: {
             schemaType: "LocalBusiness",
@@ -436,14 +437,14 @@ test("server-described correction and withdrawal actions execute exact protected
           {
             operationId: "correctKnowledgeContribution",
             method: "POST",
-            path: "/v1/knowledge/contributions/contribution-1/correct",
+            path: "/v1/knowledge/contributions/prepare",
             required: ["idempotencyKey", "ifMatch"],
             authorized: true,
           },
           {
             operationId: "withdrawKnowledgeContribution",
             method: "POST",
-            path: "/v1/knowledge/contributions/contribution-1/withdraw",
+            path: "/v1/knowledge/publications/publication-1/withdraw",
             required: ["idempotencyKey", "ifMatch"],
             authorized: true,
           },
@@ -453,6 +454,8 @@ test("server-described correction and withdrawal actions execute exact protected
   });
   assert.equal(items.length, 1);
   assert.equal(items[0].structuredProfile.schemaType, "LocalBusiness");
+  assert.equal(items[0].entityVersion, 4);
+  assert.equal(items[0].publicationVersion, 3);
   const correction = authorizedContributorAction(
     items[0],
     "correctKnowledgeContribution",
@@ -467,7 +470,31 @@ test("server-described correction and withdrawal actions execute exact protected
   const calls = [];
   const fetcher = async (path, init) => {
     calls.push({ path, init });
-    return Response.json({ state: "corrected" }, { status: 202 });
+    if (path.endsWith("/contributions/prepare")) {
+      return Response.json(
+        {
+          state: "proposed",
+          entity: { id: "entity-1" },
+          contribution: {
+            id: "correction-1",
+            entityId: "entity-1",
+            revisionId: "revision-2",
+            state: "pending",
+          },
+          nextAction: {
+            type: "review",
+            revisionId: "revision-2",
+            ifMatch: '"1"',
+          },
+          consent: {
+            state: "not_granted",
+            requiredForPublic: true,
+          },
+        },
+        { status: 201 },
+      );
+    }
+    return Response.json({ state: "granted" }, { status: 201 });
   };
   await requestContributionCorrection(
     correction,
@@ -496,9 +523,16 @@ test("server-described correction and withdrawal actions execute exact protected
     "fixture-withdrawal-key",
     fetcher,
   );
-  assert.equal(calls[0].path, "/api/knowledge/v1/knowledge/intake/structured");
+  assert.equal(
+    calls[0].path,
+    "/api/knowledge/v1/knowledge/contributions/prepare",
+  );
   assert.equal(
     calls[1].path,
+    "/api/knowledge/v1/knowledge/contributions/correction-1/consent",
+  );
+  assert.equal(
+    calls[2].path,
     "/api/knowledge/v1/knowledge/publications/publication-1/withdraw",
   );
   assert.equal(
@@ -506,6 +540,7 @@ test("server-described correction and withdrawal actions execute exact protected
     "fixture-correction-key",
   );
   assert.equal(calls[0].init.headers["if-match"], '"4"');
+  assert.equal(calls[1].init.headers["if-match"], '"1"');
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     entityId: "entity-1",
     language: "en",
@@ -531,6 +566,12 @@ test("server-described correction and withdrawal actions execute exact protected
       train: false,
       publicAuthorized: false,
     },
+  });
+  assert.deepEqual(JSON.parse(calls[1].init.body), {
+    publicRetrieval: true,
+  });
+  assert.deepEqual(JSON.parse(calls[2].init.body), {
+    reason: "Contributor requested removal",
   });
 
   await assert.rejects(
@@ -558,6 +599,25 @@ test("server-described correction and withdrawal actions execute exact protected
     /correction preview is invalid/,
   );
   await assert.rejects(
+    requestContributionCorrection(
+      { ...correction, path: "/v1/knowledge/contributions/prepare-other" },
+      "contribution-1",
+      "entity-1",
+      [
+        {
+          predicate: "provides",
+          value: items[0].structuredProfile,
+          sourceIds: ["source-1"],
+        },
+      ],
+      "Path mismatch",
+      '"4"',
+      "fixture-correction-path",
+      fetcher,
+    ),
+    /correction action is not authorized/,
+  );
+  await assert.rejects(
     requestContributionWithdrawal(
       withdrawal,
       "publication-1",
@@ -568,7 +628,34 @@ test("server-described correction and withdrawal actions execute exact protected
     ),
     /withdrawal action is not authorized/,
   );
-  assert.equal(calls.length, 2);
+  await assert.rejects(
+    requestContributionWithdrawal(
+      {
+        ...withdrawal,
+        path: "/v1/knowledge/publications/publication-other/withdraw",
+      },
+      "publication-1",
+      "Path mismatch",
+      '"4"',
+      "fixture-withdrawal-path",
+      fetcher,
+    ),
+    /withdrawal action is not authorized/,
+  );
+  for (const ifMatch of [" ", "4", '"4']) {
+    await assert.rejects(
+      requestContributionWithdrawal(
+        withdrawal,
+        "publication-1",
+        "Invalid version token",
+        ifMatch,
+        "fixture-withdrawal-version",
+        fetcher,
+      ),
+      /withdrawal action is not authorized/,
+    );
+  }
+  assert.equal(calls.length, 3);
 });
 
 test("unauthorized correction and withdrawal fail closed", async () => {

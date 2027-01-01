@@ -1535,11 +1535,14 @@ const LivingServicesPanel: FC<{
       setSubmission("This account cannot correct the selected contribution.");
       return;
     }
+    const ifMatch = correctionItem.entityVersion
+      ? `"${correctionItem.entityVersion}"`
+      : correctionItem.ifMatch;
     if (
       !correctionTitle.trim() ||
       !correctionText.trim() ||
       !correctionItem.entityId ||
-      !correctionItem.ifMatch
+      !ifMatch
     ) {
       setSubmission(
         "A title, corrected information, entity ID, and current If-Match version are required.",
@@ -1570,7 +1573,7 @@ const LivingServicesPanel: FC<{
           },
         ],
         correctionReason.trim(),
-        correctionItem.ifMatch ?? "",
+        ifMatch,
         crypto.randomUUID(),
         (input, init) => fetch(input, { ...init, signal: controller.signal }),
       );
@@ -1609,16 +1612,19 @@ const LivingServicesPanel: FC<{
 
   const submitContributionWithdrawal = async () => {
     if (!withdrawalItem || !withdrawalPreview) return;
-    if (!withdrawalItem.ifMatch) {
-      setSubmission("A current If-Match version is required for withdrawal.");
-      return;
-    }
     const action = authorizedContributorAction(
       withdrawalItem,
       "withdrawKnowledgeContribution",
     );
     if (!action) {
       setSubmission("This account cannot withdraw the selected contribution.");
+      return;
+    }
+    const ifMatch = withdrawalItem.publicationVersion
+      ? `"${withdrawalItem.publicationVersion}"`
+      : withdrawalItem.ifMatch;
+    if (!ifMatch) {
+      setSubmission("A current If-Match version is required for withdrawal.");
       return;
     }
     withdrawalAbortRef.current?.abort();
@@ -1631,7 +1637,7 @@ const LivingServicesPanel: FC<{
         action,
         withdrawalItem.publicationId ?? withdrawalItem.id,
         withdrawalReason.trim(),
-        withdrawalItem.ifMatch,
+        ifMatch,
         crypto.randomUUID(),
         (input, init) => fetch(input, { ...init, signal: controller.signal }),
       );

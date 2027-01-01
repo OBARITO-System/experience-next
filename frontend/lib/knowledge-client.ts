@@ -101,7 +101,9 @@ export type PublicKnowledgeMapPoint = {
 export type ContributorItem = {
   id: string;
   entityId?: string;
+  entityVersion?: number;
   publicationId?: string;
+  publicationVersion?: number;
   revisionId?: string;
   ifMatch?: string;
   state: string;
@@ -213,6 +215,11 @@ const validIdempotencyKey = (value: unknown): value is string =>
   value.length >= 16 &&
   value.length <= 128 &&
   /^[A-Za-z0-9._:-]+$/.test(value);
+
+const validIfMatch = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length <= 500 &&
+  /^"[1-9][0-9]*"$/.test(value);
 
 const safeUrl = (value: unknown) => {
   if (value === null) return null;
@@ -766,7 +773,9 @@ export const readPreparedKnowledgeContribution = (
   const id = identity(value.contribution.id);
   const revisionId = identity(value.contribution.revisionId);
   const entityId = identity(value.contribution.entityId);
-  const ifMatch = text(value.nextAction.ifMatch);
+  const ifMatch = validIfMatch(value.nextAction.ifMatch)
+    ? value.nextAction.ifMatch
+    : undefined;
   const nextType = text(value.nextAction.type);
   const nextRevisionId = identity(value.nextAction.revisionId);
   if (
@@ -821,14 +830,29 @@ export const readContributorItems = (value: unknown) => {
     const entityId = isRecord(item.entity)
       ? identity(item.entity.id)
       : identity(item.entityId);
+    const entityVersion =
+      isRecord(item.entity) &&
+      typeof item.entity.version === "number" &&
+      Number.isInteger(item.entity.version) &&
+      Number(item.entity.version) >= 1
+        ? Number(item.entity.version)
+        : undefined;
     const publicationId = isRecord(item.publication)
       ? identity(item.publication.id)
       : identity(item.publicationId);
-    const ifMatch = isRecord(item.operationDescriptor)
+    const publicationVersion =
+      isRecord(item.publication) &&
+      typeof item.publication.version === "number" &&
+      Number.isInteger(item.publication.version) &&
+      Number(item.publication.version) >= 1
+        ? Number(item.publication.version)
+        : undefined;
+    const ifMatchValue = isRecord(item.operationDescriptor)
       ? text(item.operationDescriptor.ifMatch)
       : isRecord(item.nextAction)
         ? text(item.nextAction.ifMatch)
         : text(item.ifMatch);
+    const ifMatch = validIfMatch(ifMatchValue) ? ifMatchValue : undefined;
     const sourceIdCandidates = [
       ...(Array.isArray(item.sourceIds) ? item.sourceIds : []),
       ...(isRecord(item.entity) && Array.isArray(item.entity.sourceIds)
@@ -864,7 +888,9 @@ export const readContributorItems = (value: unknown) => {
     return {
       id,
       ...(entityId ? { entityId } : {}),
+      ...(entityVersion ? { entityVersion } : {}),
       ...(publicationId ? { publicationId } : {}),
+      ...(publicationVersion ? { publicationVersion } : {}),
       ...(revisionId ? { revisionId } : {}),
       ...(ifMatch ? { ifMatch } : {}),
       state,
@@ -904,8 +930,7 @@ export const requestContributionCorrection = async (
 ) => {
   if (
     !validIdempotencyKey(idempotencyKey) ||
-    ifMatch.length < 1 ||
-    ifMatch.length > 500
+    !validIfMatch(ifMatch)
   ) {
     throw new Error("The correction mutation headers are invalid.");
   }
@@ -913,6 +938,7 @@ export const requestContributionCorrection = async (
     action.authorized !== true ||
     action.operationId !== "correctKnowledgeContribution" ||
     action.method !== "POST" ||
+    action.path !== "/v1/knowledge/contributions/prepare" ||
     identity(contributionId) === undefined ||
     identity(entityId) === undefined
   ) {
@@ -939,11 +965,8 @@ export const requestContributionCorrection = async (
     throw new Error("The correction preview is invalid.");
   }
   const claim = claims[0];
-  const structured = typeof claim.value === "object";
-  return fetcher(
-    `/api/knowledge/v1/knowledge/intake/${
-      structured ? "structured" : "text"
-    }`,
+  const preparation = await fetcher(
+    "/api/knowledge/v1/knowledge/contributions/prepare",
     {
       method: "POST",
       headers: {
@@ -968,32 +991,45 @@ export const requestContributionCorrection = async (
       }),
     },
   );
+  if (!preparation.ok) return preparation;
+  const prepared = readPreparedKnowledgeContribution(
+    await preparation.json().catch(() => undefined),
+  );
+  if (!prepared) {
+    throw new Error("The correction preparation response is invalid.");
+  }
+  return requestKnowledgeContributionConsent(
+    prepared,
+    idempotencyKey,
+    fetcher,
+  );
 };
 
 export const requestContributionWithdrawal = async (
   action: ContributorNextAction,
-  contributionId: string,
+  publicationId: string,
   reason: string,
   ifMatch: string,
   idempotencyKey: string,
   fetcher: Fetcher = fetch,
 ) => {
+  const expectedPath =
+    `/v1/knowledge/publications/${encodeURIComponent(publicationId)}/withdraw`;
   if (
     action.authorized !== true ||
     action.operationId !== "withdrawKnowledgeContribution" ||
     action.method !== "POST" ||
-    identity(contributionId) === undefined ||
+    action.path !== expectedPath ||
+    identity(publicationId) === undefined ||
     !validIdempotencyKey(idempotencyKey) ||
-    ifMatch.length < 1 ||
-    ifMatch.length > 500 ||
+    !validIfMatch(ifMatch) ||
     reason.trim().length < 1 ||
     reason.length > 4000
   ) {
     throw new Error("The withdrawal action is not authorized.");
   }
-  const publicationId = contributionId;
   return fetcher(
-    `/api/knowledge/v1/knowledge/publications/${encodeURIComponent(publicationId)}/withdraw`,
+    `/api/knowledge${action.path}`,
     {
       method: "POST",
       headers: {
@@ -1002,7 +1038,6 @@ export const requestContributionWithdrawal = async (
         ...(ifMatch ? { "if-match": ifMatch } : {}),
       },
       body: JSON.stringify({
-        contributionId,
         reason: reason.trim(),
       }),
     },
