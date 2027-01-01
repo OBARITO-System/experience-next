@@ -18,7 +18,9 @@ import {
 import type {
   GeoBoundingBox,
   GeoCoordinate,
+  GeoPlace,
   MapSearchRecord,
+  RouteGeometry,
 } from "@/lib/maps/model";
 
 type LeafletModule = typeof import("leaflet");
@@ -31,6 +33,8 @@ type MapView = {
 type MapCanvasProps = {
   records: readonly MapSearchRecord[];
   selectedId: string | null;
+  focusedPlace: GeoPlace | null;
+  route: RouteGeometry | null;
   view: MapView;
   fitToResults: boolean;
   onSelect: (id: string) => void;
@@ -55,6 +59,8 @@ const toBoundingBox = (map: LeafletMap): GeoBoundingBox => {
 export function MapCanvas({
   records,
   selectedId,
+  focusedPlace,
+  route,
   view,
   fitToResults,
   onSelect,
@@ -90,6 +96,7 @@ export function MapCanvas({
     let cancelled = false;
     let map: LeafletMap | null = null;
     let observer: ResizeObserver | undefined;
+    const markerIndex = markerIndexRef.current;
     setReady(false);
     setRenderError("");
 
@@ -140,12 +147,13 @@ export function MapCanvas({
       cancelled = true;
       observer?.disconnect();
       if (map) {
-        (map as LeafletMap & { _animatingZoom: boolean })._animatingZoom = false;
+        (map as LeafletMap & { _animatingZoom: boolean })._animatingZoom =
+          false;
         map.remove();
       }
-      if (mapRef.current === map) mapRef.current = null;
+      mapRef.current = null;
       markersRef.current = null;
-      markerIndexRef.current.clear();
+      markerIndex.clear();
     };
   }, []);
 
@@ -160,10 +168,7 @@ export function MapCanvas({
     const clusters = clusterMapRecords(records, zoom);
     const activeClusterId = selectedClusterId(clusters, selectedId);
     for (const record of records) {
-      if (
-        !record.location.coordinate ||
-        !record.location.radiusMeters
-      ) {
+      if (!record.location.coordinate || !record.location.radiusMeters) {
         continue;
       }
       leaflet
@@ -180,8 +185,7 @@ export function MapCanvas({
     }
     for (const cluster of clusters) {
       const count = cluster.records.length;
-      const selected =
-        cluster.id === activeClusterId;
+      const selected = cluster.id === activeClusterId;
       const marker = leaflet
         .marker(leafletCoordinate(cluster.coordinate), {
           keyboard: count === 1,
@@ -216,10 +220,33 @@ export function MapCanvas({
       }
     }
 
+    if (focusedPlace?.coordinate && focusedPlace.coverageRadiusMeters) {
+      leaflet
+        .circle(leafletCoordinate(focusedPlace.coordinate), {
+          radius: focusedPlace.coverageRadiusMeters,
+          color: "#6d5a17",
+          fillColor: "#d8bd67",
+          fillOpacity: 0.07,
+          interactive: false,
+          opacity: 0.5,
+          weight: 1,
+          dashArray: "5 5",
+        })
+        .addTo(layer);
+    }
+    if (route) {
+      leaflet
+        .polyline(route.points.map(leafletCoordinate), {
+          color: "#315f8c",
+          opacity: 0.85,
+          weight: 4,
+        })
+        .addTo(layer);
+    }
+
     if (fitToResults && clusters.length) {
-      const coordinates = clusterFitCoordinates(clusters).map(
-        leafletCoordinate,
-      );
+      const coordinates =
+        clusterFitCoordinates(clusters).map(leafletCoordinate);
       if (coordinates.length === 1) {
         map.setView(coordinates[0]!, 13);
       } else if (coordinates.length > 1) {
@@ -233,14 +260,21 @@ export function MapCanvas({
       layer.remove();
       if (markersRef.current === layer) markersRef.current = null;
     };
-  }, [fitToResults, ready, recordSignature, records, selectedId, zoom]);
+  }, [
+    fitToResults,
+    focusedPlace,
+    ready,
+    recordSignature,
+    records,
+    route,
+    selectedId,
+    zoom,
+  ]);
 
   useEffect(() => {
     if (!ready) return;
     for (const marker of new Set(markerIndexRef.current.values())) {
-      marker
-        .getElement()
-        ?.setAttribute("data-selected", "false");
+      marker.getElement()?.setAttribute("data-selected", "false");
     }
     if (selectedId) {
       markerIndexRef.current
@@ -256,9 +290,20 @@ export function MapCanvas({
     }
   }, [ready, records, selectedId]);
 
+  useEffect(() => {
+    if (ready && focusedPlace?.coordinate) {
+      mapRef.current?.panTo(leafletCoordinate(focusedPlace.coordinate), {
+        animate: false,
+      });
+    }
+  }, [focusedPlace, ready]);
+
   const resetCenter = () => {
     const home = initialViewRef.current;
-    mapRef.current?.setView(leafletCoordinate(home.center), home.zoom);
+    const map = mapRef.current;
+    if (!map) return;
+    map.setView(leafletCoordinate(home.center), home.zoom);
+    onViewChangeRef.current(home, toBoundingBox(map));
   };
 
   return (

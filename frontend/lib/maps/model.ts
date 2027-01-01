@@ -42,6 +42,7 @@ export type GeoPlace = {
   ambiguity: "resolved" | "ambiguous";
   coordinate?: GeoCoordinate;
   remote: boolean;
+  coverageRadiusMeters?: number;
 };
 
 export type LocationVisibility = "public" | "private";
@@ -108,6 +109,10 @@ export type GeocodingResult = {
   id: string;
   displayName: string;
   place: GeoPlace;
+  matchType: "exact" | "alias" | "partial";
+  score: number;
+  parentNames: string[];
+  ambiguous: boolean;
 };
 
 export type GeocodingProvider = {
@@ -116,6 +121,26 @@ export type GeocodingProvider = {
     language: string,
     signal?: AbortSignal,
   ) => Promise<GeocodingResult[]>;
+  reverse: (
+    coordinate: GeoCoordinate,
+    signal?: AbortSignal,
+  ) => Promise<GeocodingResult | undefined>;
+  children: (
+    parentId: string,
+    signal?: AbortSignal,
+  ) => Promise<GeocodingResult[]>;
+};
+
+export type RouteGeometry = {
+  id: string;
+  points: GeoCoordinate[];
+  distanceKm: number;
+  roadDistanceKm: number;
+  connectorDistanceKm: number;
+  kind: "road-network";
+  originNodeId?: string;
+  destinationNodeId?: string;
+  caveat: string;
 };
 
 export type RoutingProvider = {
@@ -123,5 +148,5 @@ export type RoutingProvider = {
     origin: GeoCoordinate,
     destination: GeoCoordinate,
     signal?: AbortSignal,
-  ) => Promise<never>;
+  ) => Promise<RouteGeometry>;
 };

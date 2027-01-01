@@ -6,19 +6,19 @@ import {
 import { publicKnowledgeSearchUrl } from "../knowledge-gateway.ts";
 import { filterMapRecords } from "./geometry.ts";
 import type {
-  GeocodingProvider,
   MapSearchProvider,
   MapSearchRecord,
   MapSearchRequest,
-  RoutingProvider,
 } from "./model.ts";
 
 const readStringArray = (value: unknown) =>
   Array.isArray(value)
-    ? value.slice(0, 20).filter(
-        (item): item is string =>
-          typeof item === "string" && item.length <= 500,
-      )
+    ? value
+        .slice(0, 20)
+        .filter(
+          (item): item is string =>
+            typeof item === "string" && item.length <= 500,
+        )
     : [];
 
 const readRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -38,9 +38,7 @@ export const mapRecordFromPublicKnowledge = (
       ? structured.serviceType
       : undefined;
   const categories = [
-    ...(typeof item.claim.predicate === "string"
-      ? [item.claim.predicate]
-      : []),
+    ...(typeof item.claim.predicate === "string" ? [item.claim.predicate] : []),
     ...(serviceType ? [serviceType] : []),
     ...readStringArray(structured.categories),
   ];
@@ -112,8 +110,8 @@ export const mapRecordFromPublicKnowledge = (
 export class PublicKnowledgeMapProvider implements MapSearchProvider {
   private readonly fetcher: typeof fetch;
 
-  constructor(fetcher: typeof fetch = fetch) {
-    this.fetcher = fetcher;
+  constructor(fetcher?: typeof fetch) {
+    this.fetcher = fetcher ?? globalThis.fetch.bind(globalThis);
   }
 
   async search(request: MapSearchRequest, signal?: AbortSignal) {
@@ -154,7 +152,9 @@ export class PublicKnowledgeMapProvider implements MapSearchProvider {
       nextCursor = search.nextCursor;
       if (request.sort !== "distance" || !nextCursor) break;
       if (page >= 19 || seenCursors.has(nextCursor)) {
-        throw new Error("Distance ordering could not cover all search results.");
+        throw new Error(
+          "Distance ordering could not cover all search results.",
+        );
       }
       seenCursors.add(nextCursor);
       cursor = nextCursor;
@@ -165,34 +165,17 @@ export class PublicKnowledgeMapProvider implements MapSearchProvider {
       if (record) recordsById.set(record.id, record);
     }
     return {
-      records: filterMapRecords(
-        [...recordsById.values()],
-        {
-          category: request.category,
-          administrativeArea: request.administrativeArea,
-          center: request.center,
-          radiusKm: request.radiusKm,
-          bbox: request.bbox,
-          sort: request.sort,
-          limit: request.limit,
-        },
-      ),
+      records: filterMapRecords([...recordsById.values()], {
+        category: request.category,
+        administrativeArea: request.administrativeArea,
+        center: request.center,
+        radiusKm: request.radiusKm,
+        bbox: request.bbox,
+        sort: request.sort,
+        limit: request.limit,
+      }),
       nextCursor: request.sort === "distance" ? null : nextCursor,
       source: "public-search" as const,
     };
   }
 }
-
-export const unavailableGeocodingProvider: GeocodingProvider = {
-  async search() {
-    throw new Error("Geocoding provider is not configured.");
-  },
-};
-
-export const unavailableRoutingProvider: RoutingProvider = {
-  async route() {
-    throw new Error(
-      "Routing provider is not configured; straight-line distance is not a travel route.",
-    );
-  },
-};

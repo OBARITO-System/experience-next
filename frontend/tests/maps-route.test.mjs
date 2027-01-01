@@ -50,6 +50,10 @@ test("maps route exposes privacy and distance semantics without remote tile misu
   );
   assert.match(page, /Private location/);
   assert.match(page, /straight-line geographic calculations/);
-  assert.match(page, /Routing, ETA, and turn-by-turn directions are unavailable/);
+  assert.match(page, /OSM road route|OSM road segments/);
+  assert.match(page, /RegionalGeocodingProvider|regionalGeocodingProvider/);
+  assert.match(page, /routeApiProvider/);
+  assert.match(page, /OSM road-network distance/);
+  assert.doesNotMatch(page, /Open offline fixture/);
   assert.doesNotMatch(canvas, /tileLayer|openstreetmap|tileUrl|fetch\(/i);
 });

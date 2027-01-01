@@ -75,10 +75,7 @@ test("haversine distance is correct across the antimeridian", () => {
 });
 
 test("bounding boxes include both sides of the antimeridian", () => {
-  const bbox = boundingBoxForRadius(
-    { latitude: 0, longitude: 179.99 },
-    5,
-  );
+  const bbox = boundingBoxForRadius({ latitude: 0, longitude: 179.99 }, 5);
   assert.ok(bbox.west > bbox.east);
   assert.equal(
     containsCoordinate(bbox, { latitude: 0, longitude: -179.99 }),
@@ -102,13 +99,9 @@ test("clustering keeps nearby antimeridian points in one cluster", () => {
   }));
   const clusters = clusterMapRecords([left, right], 5);
   assert.equal(clusters.length, 1);
-  assert.ok(
-    Math.abs(Math.abs(clusters[0].coordinate.longitude) - 180) < 0.01,
-  );
+  assert.ok(Math.abs(Math.abs(clusters[0].coordinate.longitude) - 180) < 0.01);
   const fitCoordinates = clusterFitCoordinates(clusters);
-  const longitudes = fitCoordinates.map(
-    (coordinate) => coordinate.longitude,
-  );
+  const longitudes = fitCoordinates.map((coordinate) => coordinate.longitude);
   assert.ok(Math.max(...longitudes) - Math.min(...longitudes) < 0.1);
   assert.equal(selectedClusterId(clusters, left.id), clusters[0].id);
 
@@ -128,8 +121,7 @@ test("clustering keeps nearby antimeridian points in one cluster", () => {
     (coordinate) => coordinate.longitude,
   );
   assert.ok(
-    Math.max(...multiClusterLongitudes) -
-      Math.min(...multiClusterLongitudes) <
+    Math.max(...multiClusterLongitudes) - Math.min(...multiClusterLongitudes) <
       0.1,
   );
 });
@@ -175,7 +167,9 @@ test("map clustering groups close records without exposing private locations", (
   assert.ok(clustered.every((cluster) => cluster.records.length >= 1));
   assert.equal(
     clustered.some((cluster) =>
-      cluster.records.some((record) => record.location.visibility === "private"),
+      cluster.records.some(
+        (record) => record.location.visibility === "private",
+      ),
     ),
     false,
   );
@@ -320,10 +314,7 @@ test("public Search provider forwards authorized geographic filters", async () =
   );
 
   const url = new URL(requests[0], "https://obarito.test");
-  assert.equal(
-    url.pathname,
-    "/api/knowledge/v1/public/knowledge/search",
-  );
+  assert.equal(url.pathname, "/api/knowledge/v1/public/knowledge/search");
 
   assert.equal(
     mapRecordFromPublicKnowledge(
@@ -425,10 +416,10 @@ test("search bounds survive URL restore and pagination requests", async () => {
   const requests = [];
   const provider = new PublicKnowledgeMapProvider(async (input) => {
     requests.push(new URL(String(input), "https://obarito.test"));
-    return new Response(
-      JSON.stringify({ items: [], nextCursor: null }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
+    return new Response(JSON.stringify({ items: [], nextCursor: null }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
   });
   await provider.search({
     query: "pump",
@@ -478,10 +469,10 @@ test("distance sorting requires an explicitly valid center", async () => {
     sort: "distance",
   };
   assert.equal(readMapSearchCenter(values), undefined);
-  assert.deepEqual(
-    readMapSearchCenter({ ...values, longitude: "91.1195" }),
-    { latitude: 23.2427, longitude: 91.1195 },
-  );
+  assert.deepEqual(readMapSearchCenter({ ...values, longitude: "91.1195" }), {
+    latitude: 23.2427,
+    longitude: 91.1195,
+  });
   assert.equal(readMapSearchCenter({ ...values, latitude: "91" }), undefined);
   const request = {
     query: "pump",
@@ -500,21 +491,22 @@ test("distance sorting requires an explicitly valid center", async () => {
 });
 
 test("non-LocalBusiness Search results are rejected from the map", async () => {
-  const provider = new PublicKnowledgeMapProvider(async () =>
-    new Response(
-      JSON.stringify({
-        items: [
-          publicResult({
-            structuredData: {
-              ...publicResult().structuredData,
-              "@type": "Service",
-            },
-          }),
-        ],
-        nextCursor: null,
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    ),
+  const provider = new PublicKnowledgeMapProvider(
+    async () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            publicResult({
+              structuredData: {
+                ...publicResult().structuredData,
+                "@type": "Service",
+              },
+            }),
+          ],
+          nextCursor: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
   );
   const response = await provider.search({
     query: "service",

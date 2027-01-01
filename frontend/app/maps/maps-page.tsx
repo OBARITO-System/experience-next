@@ -12,15 +12,20 @@ import { GeographicSearchIndex } from "@/lib/maps/index";
 import type {
   GeoBoundingBox,
   GeoCoordinate,
+  GeocodingResult,
+  GeoPlace,
   MapSearchRecord,
   MapSearchResponse,
   MapSearchSort,
+  RouteGeometry,
 } from "@/lib/maps/model";
 import { PublicKnowledgeMapProvider } from "@/lib/maps/providers";
 import {
-  parseSearchBounds,
-  serializeSearchBounds,
-} from "@/lib/maps/url-state";
+  getRegionalPlace,
+  regionalGeocodingProvider,
+} from "@/lib/maps/regional-provider";
+import { routeApiProvider } from "@/lib/maps/route-client";
+import { parseSearchBounds, serializeSearchBounds } from "@/lib/maps/url-state";
 import {
   canLoadMoreMapSearch,
   readMapSearchCenter,
@@ -61,7 +66,8 @@ const initialValues = (): MapSearchValues => ({
 
 const readInitialState = () => {
   const params = new URLSearchParams(window.location.search);
-  const demo = params.get("demo") === "1";
+  const demo =
+    process.env.NODE_ENV !== "production" && params.get("demo") === "1";
   const latitude = Number(params.get("lat"));
   const longitude = Number(params.get("lon"));
   const mapLatitude = Number(params.get("mapLat"));
@@ -84,18 +90,16 @@ const readInitialState = () => {
       category: params.get("category") ?? "",
       administrativeArea: params.get("area") ?? "",
       latitude:
-        Number.isFinite(latitude) && params.has("lat")
-          ? String(latitude)
-          : "",
+        Number.isFinite(latitude) && params.has("lat") ? String(latitude) : "",
       longitude:
         Number.isFinite(longitude) && params.has("lon")
           ? String(longitude)
           : "",
       radiusKm: params.get("radiusKm") ?? "25",
-      sort:
-        params.get("sort") === "distance" ? "distance" : "relevance",
+      sort: params.get("sort") === "distance" ? "distance" : "relevance",
     } satisfies MapSearchValues,
     selectedId: params.get("selected"),
+    selectedPlaceId: params.get("place"),
     searchBounds: parseSearchBounds(params.get("searchBounds")),
     view: hasMapView
       ? {
@@ -222,7 +226,7 @@ const LocationPresentation = ({
         </p>
         <h2
           id="selected-location-heading"
-          className="mt-1 break-words text-lg font-semibold text-[#173b2b]"
+          className="mt-1 text-lg font-semibold break-words text-[#173b2b]"
         >
           {record.title}
         </h2>
@@ -236,7 +240,9 @@ const LocationPresentation = ({
         Close
       </button>
     </div>
-    <p className="mt-3 text-sm leading-6 text-[#526158]">{record.description}</p>
+    <p className="mt-3 text-sm leading-6 text-[#526158]">
+      {record.description}
+    </p>
     <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
       <div>
         <dt className="font-semibold text-[#173b2b]">Location presentation</dt>
@@ -254,7 +260,7 @@ const LocationPresentation = ({
       </div>
       <div>
         <dt className="font-semibold text-[#173b2b]">Public record</dt>
-        <dd className="mt-1 break-all text-xs text-[#526158]">
+        <dd className="mt-1 text-xs break-all text-[#526158]">
           Revision {record.revisionId}
         </dd>
       </div>
@@ -292,19 +298,25 @@ export function MapsPage() {
     useState<MapSearchValues | null>(null);
   const [records, setRecords] = useState<MapSearchRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [placeQuery, setPlaceQuery] = useState("");
+  const [placeMatches, setPlaceMatches] = useState<GeocodingResult[]>([]);
+  const [selectedPlace, setSelectedPlace] = useState<GeoPlace | null>(null);
+  const [childPlaces, setChildPlaces] = useState<GeocodingResult[]>([]);
+  const [route, setRoute] = useState<RouteGeometry | null>(null);
+  const [placeLoading, setPlaceLoading] = useState(false);
+  const [placeError, setPlaceError] = useState("");
   const [view, setView] = useState<MapView>({
     center: DEFAULT_CENTER,
     zoom: DEFAULT_ZOOM,
   });
-  const [displayBounds, setDisplayBounds] =
-    useState<GeoBoundingBox | null>(null);
-  const [searchBounds, setSearchBounds] =
-    useState<GeoBoundingBox | null>(null);
+  const [displayBounds, setDisplayBounds] = useState<GeoBoundingBox | null>(
+    null,
+  );
+  const [searchBounds, setSearchBounds] = useState<GeoBoundingBox | null>(null);
   const [fitToResults, setFitToResults] = useState(true);
   const [demo, setDemo] = useState(false);
-  const [source, setSource] = useState<MapSearchResponse["source"]>(
-    "public-search",
-  );
+  const [source, setSource] =
+    useState<MapSearchResponse["source"]>("public-search");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -317,6 +329,7 @@ export function MapsPage() {
     view,
     demo,
     searchBounds,
+    selectedPlaceId: selectedPlace?.id ?? null,
   });
   latestRef.current = {
     values,
@@ -324,6 +337,7 @@ export function MapsPage() {
     view,
     demo,
     searchBounds,
+    selectedPlaceId: selectedPlace?.id ?? null,
   };
 
   const writeUrl = (
@@ -332,6 +346,7 @@ export function MapsPage() {
     mapView: MapView,
     fixtureMode: boolean,
     requestedBounds: GeoBoundingBox | null,
+    selectedPlaceId: string | null = selectedPlace?.id ?? null,
   ) => {
     const params = new URLSearchParams();
     if (fixtureMode) params.set("demo", "1");
@@ -344,8 +359,10 @@ export function MapsPage() {
     if (searchValues.latitude) params.set("lat", searchValues.latitude);
     if (searchValues.longitude) params.set("lon", searchValues.longitude);
     if (searchValues.radiusKm) params.set("radiusKm", searchValues.radiusKm);
-    if (searchValues.sort !== "relevance") params.set("sort", searchValues.sort);
+    if (searchValues.sort !== "relevance")
+      params.set("sort", searchValues.sort);
     if (selected) params.set("selected", selected);
+    if (selectedPlaceId) params.set("place", selectedPlaceId);
     if (requestedBounds) {
       params.set("searchBounds", serializeSearchBounds(requestedBounds));
     }
@@ -383,7 +400,7 @@ export function MapsPage() {
       ? centerOfBoundingBox(requestedBbox)
       : formCenter;
     const provider =
-      options.fixtureMode ?? demo
+      (options.fixtureMode ?? demo)
         ? fixtureMapSearchProvider
         : new PublicKnowledgeMapProvider();
     try {
@@ -395,8 +412,7 @@ export function MapsPage() {
           query: searchValues.query.trim(),
           language: searchValues.language,
           category: searchValues.category || undefined,
-          administrativeArea:
-            searchValues.administrativeArea || undefined,
+          administrativeArea: searchValues.administrativeArea || undefined,
           center,
           radiusKm:
             requestedBbox && bboxRadius !== undefined && bboxRadius <= 2_000
@@ -406,7 +422,7 @@ export function MapsPage() {
                 : radiusKm !== undefined && radiusKm >= 0
                   ? radiusKm
                   : undefined,
-          bbox: requestedBbox,
+          bbox: requestedBbox ?? undefined,
           sort: searchValues.sort,
           limit: 50,
           cursor: options.cursor,
@@ -452,25 +468,40 @@ export function MapsPage() {
     }
   };
 
+  const searchRef = useRef(search);
+  searchRef.current = search;
+
   useEffect(() => {
-    const initial = readInitialState();
-    setValues(initial.values);
-    setSelectedId(initial.selectedId);
-    setView(initial.view);
-    setSearchBounds(initial.searchBounds ?? null);
-    setFitToResults(!initial.restoredView);
-    setDemo(initial.demo);
-    setInitialized(true);
-    if (initial.values.query) {
-      void search(initial.values, {
-        fixtureMode: initial.demo,
-        preserveView: initial.restoredView,
-        selectedId: initial.selectedId,
-        mapView: initial.view,
-        searchBounds: initial.searchBounds ?? null,
-      });
-    }
-    return () => abortRef.current?.abort();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const initial = readInitialState();
+      setValues(initial.values);
+      setSelectedId(initial.selectedId);
+      setSelectedPlace(
+        initial.selectedPlaceId
+          ? (getRegionalPlace(initial.selectedPlaceId) ?? null)
+          : null,
+      );
+      setView(initial.view);
+      setSearchBounds(initial.searchBounds ?? null);
+      setFitToResults(!initial.restoredView);
+      setDemo(initial.demo);
+      setInitialized(true);
+      if (initial.values.query) {
+        void searchRef.current(initial.values, {
+          fixtureMode: initial.demo,
+          preserveView: initial.restoredView,
+          selectedId: initial.selectedId,
+          mapView: initial.view,
+          searchBounds: initial.searchBounds ?? null,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+      abortRef.current?.abort();
+    };
   }, []);
 
   const selectedRecord = useMemo(
@@ -496,9 +527,110 @@ export function MapsPage() {
     setValues(update);
   };
 
+  const choosePlace = async (match: GeocodingResult) => {
+    setSelectedPlace(match.place);
+    setPlaceMatches([]);
+    setRoute(null);
+    setPlaceQuery(match.displayName);
+    const children = await regionalGeocodingProvider.children(match.place.id);
+    setChildPlaces(children);
+    if (match.place.coordinate) {
+      const nextView = {
+        center: match.place.coordinate,
+        zoom: match.place.level === "subdistrict" ? 11 : 9,
+      };
+      setView(nextView);
+      setFitToResults(false);
+      writeUrl(
+        values,
+        selectedId,
+        nextView,
+        demo,
+        searchBounds,
+        match.place.id,
+      );
+    }
+  };
+
+  const geocodePlace = async () => {
+    setPlaceLoading(true);
+    setPlaceError("");
+    setRoute(null);
+    try {
+      const matches = await regionalGeocodingProvider.search(
+        placeQuery,
+        values.language,
+      );
+      setPlaceMatches(matches);
+      if (!matches.length) {
+        setPlaceError(
+          "No place in the bounded regional index matched that name.",
+        );
+      }
+    } catch {
+      setPlaceError("The regional place index is unavailable.");
+    } finally {
+      setPlaceLoading(false);
+    }
+  };
+
+  const reverseMapCenter = async () => {
+    setPlaceLoading(true);
+    setPlaceError("");
+    try {
+      const match = await regionalGeocodingProvider.reverse(view.center);
+      if (!match) {
+        setPlaceError("No regional place matched this map center.");
+        return;
+      }
+      await choosePlace(match);
+    } catch {
+      setPlaceError("Reverse geocoding is unavailable.");
+    } finally {
+      setPlaceLoading(false);
+    }
+  };
+
+  const searchNearSelectedPlace = () => {
+    if (!selectedPlace?.coordinate) return;
+    const areaName =
+      selectedPlace.aliases.find((alias) => alias.language === "en")?.value ??
+      selectedPlace.names.find((name) => name.language === "en")?.value ??
+      values.administrativeArea;
+    const nextValues = {
+      ...values,
+      latitude: selectedPlace.coordinate.latitude.toFixed(5),
+      longitude: selectedPlace.coordinate.longitude.toFixed(5),
+      administrativeArea: areaName,
+      sort: "distance" as const,
+    };
+    editValues(() => nextValues);
+    void search(nextValues);
+  };
+
+  const showRegionalRoute = async () => {
+    const destination = selectedRecord?.location.coordinate;
+    const origin = selectedPlace?.coordinate;
+    if (!destination || !origin) return;
+    setPlaceLoading(true);
+    setPlaceError("");
+    try {
+      setRoute(await routeApiProvider.route(origin, destination));
+    } catch (caught) {
+      setPlaceError(
+        caught instanceof Error
+          ? caught.message
+          : "Regional route unavailable.",
+      );
+    } finally {
+      setPlaceLoading(false);
+    }
+  };
+
   const selectRecord = (id: string) => {
+    setRoute(null);
     setSelectedId(id);
-    writeUrl(values, id, view, demo, searchBounds);
+    writeUrl(values, id, view, demo, searchBounds, selectedPlace?.id ?? null);
     window.requestAnimationFrame(() =>
       document
         .getElementById(`result-${id}`)
@@ -517,6 +649,7 @@ export function MapsPage() {
       nextView,
       current.demo,
       current.searchBounds,
+      current.selectedPlaceId,
     );
   };
 
@@ -541,7 +674,10 @@ export function MapsPage() {
           >
             OBARITO
           </a>
-          <nav aria-label="Experience navigation" className="flex gap-4 text-sm">
+          <nav
+            aria-label="Experience navigation"
+            className="flex gap-4 text-sm"
+          >
             <a href="/search" className="text-[#526158] hover:text-[#145a40]">
               Structured search
             </a>
@@ -569,16 +705,184 @@ export function MapsPage() {
           </div>
           {demo ? (
             <span className="w-fit rounded-full border border-[#e5bd78] bg-[#fff7e8] px-3 py-1.5 text-xs font-semibold text-[#805718]">
-              Isolated fictional fixture
+              Development-only fictional fixture
             </span>
-          ) : (
+          ) : process.env.NODE_ENV !== "production" ? (
             <a
               href="/maps?demo=1&q=pump"
               className="w-fit text-sm font-semibold text-[#176b4b] underline underline-offset-4"
             >
-              Open offline fixture
+              Open development-only fixture
             </a>
-          )}
+          ) : null}
+        </section>
+
+        <section className="mt-6 grid gap-4 rounded-2xl border border-[#d6e0d8] bg-white p-4 shadow-sm lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+          <form
+            className="grid content-start gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void geocodePlace();
+            }}
+          >
+            <div>
+              <p className="text-xs font-bold tracking-[0.16em] text-[#176b4b] uppercase">
+                Regional place index
+              </p>
+              <h2 className="mt-1 text-lg font-semibold text-[#173b2b]">
+                Find a real public area
+              </h2>
+              <p className="mt-1 text-xs leading-5 text-[#68766d]">
+                ODbL/OSM bounded index for Bangladesh, Chattogram, Cumilla, and
+                Laksam. Names are matched locally without a public geocoder.
+              </p>
+            </div>
+            <label className="grid gap-1.5">
+              <span className="sr-only">Place name</span>
+              <input
+                className={field}
+                value={placeQuery}
+                onChange={(event) => {
+                  setPlaceQuery(event.target.value);
+                  setPlaceMatches([]);
+                }}
+                placeholder="Cumilla, Comilla, কুমিল্লা, Laksam"
+                maxLength={120}
+                required
+              />
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button
+                className={primaryButton}
+                type="submit"
+                disabled={placeLoading}
+              >
+                {placeLoading ? "Locating…" : "Find place"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void reverseMapCenter()}
+                disabled={placeLoading}
+                className="min-h-11 rounded-xl border border-[#b9c9bd] bg-white px-4 py-2 text-sm font-semibold text-[#176b4b] hover:bg-[#f4faf6] disabled:opacity-50"
+              >
+                Identify map center
+              </button>
+            </div>
+          </form>
+
+          <div aria-live="polite" className="space-y-3">
+            {placeError ? (
+              <p
+                className="rounded-xl bg-[#fff2f5] p-3 text-sm text-[#7d263e]"
+                role="alert"
+              >
+                {placeError}
+              </p>
+            ) : null}
+            {placeMatches.length > 0 ? (
+              <ul className="grid gap-2 sm:grid-cols-2">
+                {placeMatches.map((match) => (
+                  <li key={match.place.id}>
+                    <button
+                      type="button"
+                      onClick={() => void choosePlace(match)}
+                      className="min-h-16 w-full rounded-xl border border-[#d6e0d8] bg-[#f7faf7] p-3 text-left hover:border-[#176b4b] focus-visible:outline-2 focus-visible:outline-[#176b4b]"
+                    >
+                      <span className="block font-semibold text-[#173b2b]">
+                        {match.displayName}
+                      </span>
+                      <span className="mt-1 block text-xs text-[#68766d]">
+                        {match.place.level}
+                        {match.ambiguous ? " · ambiguous name" : ""}
+                        {match.parentNames[0]
+                          ? ` · ${match.parentNames[0]}`
+                          : ""}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {selectedPlace ? (
+              <div className="rounded-xl border border-[#b9d5c4] bg-[#f4faf6] p-4">
+                <p className="font-semibold text-[#173b2b]">
+                  {selectedPlace.names[0]?.value}
+                </p>
+                <p className="mt-1 text-xs text-[#68766d]">
+                  {selectedPlace.level} · public administrative reference
+                  {selectedPlace.coordinate
+                    ? ` · ${selectedPlace.coordinate.latitude.toFixed(3)}, ${selectedPlace.coordinate.longitude.toFixed(3)}`
+                    : ""}
+                  {selectedPlace.coverageRadiusMeters
+                    ? ` · ${(selectedPlace.coverageRadiusMeters / 1000).toFixed(
+                        0,
+                      )} km visual coverage radius, not a boundary`
+                    : ""}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={searchNearSelectedPlace}
+                    disabled={loading || !selectedPlace.coordinate}
+                    className="rounded-lg bg-[#145a40] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    Search nearby services
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void showRegionalRoute()}
+                    disabled={
+                      placeLoading ||
+                      !selectedRecord?.location.coordinate ||
+                      !selectedPlace.coordinate
+                    }
+                    className="rounded-lg border border-[#b9c9bd] bg-white px-3 py-2 text-xs font-semibold text-[#176b4b] disabled:opacity-50"
+                  >
+                    Show OSM road route
+                  </button>
+                </div>
+                {childPlaces.length ? (
+                  <div className="mt-3">
+                    <p className="text-xs font-semibold text-[#526158]">
+                      Administrative children
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {childPlaces.map((child) => (
+                        <button
+                          key={child.place.id}
+                          type="button"
+                          onClick={() => void choosePlace(child)}
+                          className="rounded-full border border-[#b9c9bd] bg-white px-3 py-1.5 text-xs text-[#176b4b]"
+                        >
+                          {child.displayName}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {route ? (
+                  <div className="mt-3 rounded-lg bg-white p-3 text-xs leading-5 text-[#526158]">
+                    <p className="font-semibold text-[#315f8c]">
+                      OSM road-network distance:{" "}
+                      {route.roadDistanceKm.toFixed(1)} km
+                    </p>
+                    <p className="mt-1">
+                      Endpoint connectors:{" "}
+                      {route.connectorDistanceKm.toFixed(1)} km · combined
+                      geometric distance: {route.distanceKm.toFixed(1)} km
+                    </p>
+                    <p className="mt-1">{route.caveat}</p>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <p className="rounded-xl border border-dashed border-[#d6e0d8] p-4 text-sm text-[#68766d]">
+                Choose a place to center the map, discover its children, search
+                nearby public services, or draw a bounded OSM road route to a
+                selected public location.
+              </p>
+            )}
+          </div>
         </section>
 
         <form
@@ -755,10 +1059,7 @@ export function MapsPage() {
             </label>
           </div>
           {distanceNeedsCenter ? (
-            <p
-              className="text-xs text-[#7d263e] md:col-span-12"
-              role="status"
-            >
+            <p className="text-xs text-[#7d263e] md:col-span-12" role="status">
               Distance ordering needs valid center coordinates. Choose “Use map
               center” or provide both coordinates before searching.
             </p>
@@ -779,7 +1080,7 @@ export function MapsPage() {
               >
                 Retry
               </button>
-              {!demo ? (
+              {!demo && process.env.NODE_ENV !== "production" ? (
                 <a
                   href={`/maps?demo=1&q=${encodeURIComponent(values.query || "pump")}`}
                   className="font-semibold underline underline-offset-4"
@@ -792,13 +1093,20 @@ export function MapsPage() {
         ) : null}
 
         <div className="mt-6 flex items-center justify-between gap-4">
-          <p className="text-sm text-[#526158]" role="status" aria-live="polite">
+          <p
+            className="text-sm text-[#526158]"
+            role="status"
+            aria-live="polite"
+          >
             {loading
               ? "Updating results…"
               : `${records.length} result${records.length === 1 ? "" : "s"} · ${records.filter((record) => record.location.coordinate).length} mappable`}
           </p>
           <p className="text-xs text-[#68766d]">
-            Source: {source === "fixture" ? "fictional fixture" : "public Search"}
+            Source:{" "}
+            {source === "fixture"
+              ? "development-only fictional fixture"
+              : "public Search"}
             {loadMoreValues ? " · more available" : ""}
           </p>
         </div>
@@ -808,6 +1116,8 @@ export function MapsPage() {
             <MapCanvas
               records={records}
               selectedId={selectedId}
+              focusedPlace={selectedPlace}
+              route={route}
               view={view}
               fitToResults={fitToResults}
               onSelect={selectRecord}
@@ -877,9 +1187,10 @@ export function MapsPage() {
         </div>
 
         <footer className="mt-8 border-t border-[#d6e0d8] pt-5 text-xs leading-5 text-[#68766d]">
-          Distances are straight-line geographic calculations, not travel
-          distance. Routing, ETA, and turn-by-turn directions are unavailable
-          until an authorized routing provider is configured. Coordinates are
+          Search distances remain straight-line geographic calculations. The
+          optional blue line is bounded OSM road route geometry, with distance
+          split between OSM road segments and endpoint connectors. It is not
+          travel time, ETA, or turn-by-turn directions. Coordinates are
           independently presented from business verification.
         </footer>
       </div>

@@ -46,11 +46,24 @@ withdrawal.
 
 The independent `/maps` route uses the same guest public Search contract and
 does not depend on generative inference. Open `/maps` for live Search, or
-`/maps?demo=1&q=pump` for the explicitly fictional local fixture. The map uses
-Leaflet (BSD-2-Clause) as an interactive coordinate renderer and does not load a
-public tile, geocoding, or routing service by default. An approved deployment
-can supply those providers behind the isolated interfaces in `lib/maps`;
-straight-line distance is never presented as travel distance or ETA.
+`/maps?demo=1&q=pump` only in a development build for the explicitly
+development-only fictional fixture. The map uses Leaflet (BSD-2-Clause) as an
+interactive coordinate renderer and does not load public tiles.
+
+Geocoding, reverse geocoding, and hierarchy discovery use the bounded
+Bangladesh/Chattogram/Cumilla/Laksam OSM place index in
+`lib/maps/regional-data.ts`; the place centers are derived from the
+`2026-12-31T23:51:49Z` Geofabrik Bangladesh PBF and licensed ODbL 1.0.
+Ambiguous names return all best matches, while reverse geocoding rejects
+coordinates outside 50 km of the index.
+
+`/api/maps/route` computes shortest paths over
+`lib/maps/data/cumilla-route-network.json`, a 23,277-node/23,513-edge extract of
+OSM trunk/primary/secondary/tertiary/link geometry bounded to
+`23.10°-23.60°N, 91.00°-91.30°E`. The 6.7 MB ODbL graph is server-only and is
+not emitted into client chunks. Responses separate road-segment distance from
+endpoint connector distance and never claim travel time, traffic, ETA, road
+closures, or turn-by-turn guidance. The 340 MB source PBF is not shipped.
 
 Map points are created only from the bounded public `geo` value returned with a
 reviewed `LocalBusiness` profile. The optional additive
@@ -72,7 +85,9 @@ draft content to long-term local storage.
 - `components/assistant-ui/elements/thread.aui` - conversational thread UI
 - `lib/livekit-voice-adapter.ts` - LiveKit voice transport and audio lifecycle
 - `app/maps` - independent public geographic Search and location presentation
+- `app/api/maps/route` - server-only bounded OSM road routing
 - `lib/maps` - geographic model, providers, fixtures, filtering, and indexing
+- `lib/maps/data` - ODbL Cumilla road network and provenance
 - `components/maps/map-canvas.tsx` - Leaflet coordinate renderer and controls
 - `components/public-knowledge-map.tsx` - privacy-bounded public result map
 - `.env.example` - backend endpoint configuration
