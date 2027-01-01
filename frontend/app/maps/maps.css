@@ -1,0 +1,38 @@
+.obarito-coordinate-map {
+  background-color: #f1f6f2;
+  background-image:
+    linear-gradient(rgba(77, 113, 91, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(77, 113, 91, 0.08) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.obarito-map-marker-shell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid white;
+  border-radius: 999px;
+  background: #145a40;
+  color: white;
+  box-shadow: 0 2px 10px rgb(16 46 33 / 25%);
+  font: 700 12px/1 ui-sans-serif, system-ui, sans-serif;
+}
+
+.obarito-map-marker-shell[data-selected="true"] {
+  background: #b65b24;
+  box-shadow:
+    0 0 0 5px rgb(255 255 255 / 88%),
+    0 2px 12px rgb(16 46 33 / 30%);
+}
+
+.obarito-coordinate-map .leaflet-control-zoom,
+.obarito-coordinate-map .leaflet-control-scale,
+.obarito-coordinate-map .leaflet-control-attribution {
+  border-color: #b9c9bd;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+.obarito-coordinate-map .leaflet-control-attribution {
+  background: rgb(255 255 255 / 90%);
+  color: #526158;
+}
