@@ -96,6 +96,7 @@ export type PublicKnowledgeMapPoint = {
   latitude: number;
   longitude: number;
   radiusMeters: number;
+  precision: "precise" | "approximate";
 };
 
 export type ContributorItem = {
@@ -276,11 +277,20 @@ export const sanitizePublicStructuredData = (
 export const readPublicKnowledgeMapPoint = (
   item: PublicKnowledgeResult,
 ): PublicKnowledgeMapPoint | undefined => {
+  if (item.structuredData["@type"] !== "LocalBusiness") return;
   const geo = item.structuredData.geo;
-  if (!isRecord(geo) || geo["@type"] !== "GeoCoordinates") return;
+  if (
+    !isRecord(geo) ||
+    geo["@type"] !== "GeoCoordinates" ||
+    geo.publicVisibility !== "public"
+  ) {
+    return;
+  }
   const latitude = geo.latitude;
   const longitude = geo.longitude;
   const radiusMeters = geo.publicRadiusMeters;
+  const precision =
+    geo.publicPrecision === undefined ? "approximate" : geo.publicPrecision;
   if (
     typeof latitude !== "number" ||
     !Number.isFinite(latitude) ||
@@ -293,7 +303,8 @@ export const readPublicKnowledgeMapPoint = (
     typeof radiusMeters !== "number" ||
     !Number.isInteger(radiusMeters) ||
     radiusMeters < 100 ||
-    radiusMeters > 10_000
+    radiusMeters > 10_000 ||
+    (precision !== "precise" && precision !== "approximate")
   ) {
     return;
   }
@@ -303,6 +314,7 @@ export const readPublicKnowledgeMapPoint = (
     latitude,
     longitude,
     radiusMeters,
+    precision,
   };
 };
 

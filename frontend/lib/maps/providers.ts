@@ -71,15 +71,8 @@ export const mapRecordFromPublicKnowledge = (
     (geo.latitude !== undefined || geo.longitude !== undefined);
   if (publicVisibility === "private" && coordinateBearing) return;
   if (publicVisibility === undefined && publicPrecision !== undefined) return;
-  const legacyPublicPoint =
-    publicVisibility === undefined && publicPrecision === undefined;
-  const exposePoint =
-    point !== undefined &&
-    (legacyPublicPoint || publicVisibility === "public");
-  const precisePoint =
-    exposePoint &&
-    publicVisibility === "public" &&
-    publicPrecision === "precise";
+  if (coordinateBearing && !point) return;
+  const exposePoint = point !== undefined;
   return {
     id: item.publicationId,
     publicationId: item.publicationId,
@@ -91,7 +84,7 @@ export const mapRecordFromPublicKnowledge = (
     administrativeAreas,
     location: exposePoint
       ? {
-          precision: precisePoint ? "precise" : "approximate",
+          precision: point.precision,
           visibility: "public",
           coordinate: {
             latitude: point.latitude,

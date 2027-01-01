@@ -166,7 +166,7 @@ export const FIXTURE_MAP_RECORDS: MapSearchRecord[] = [
 ];
 
 export const FIXTURE_GEO_OUTPUTS = {
-  legacyApproximate: {
+  malformedMissingVisibility: {
     "@type": "GeoCoordinates",
     latitude: 23.2461,
     longitude: 91.1216,

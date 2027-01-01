@@ -368,11 +368,13 @@ test("public structured disclosure removes private coordinates and credentials",
     nested: { contact: "public@example.test" },
   });
   const item = publicResult("mapped-service");
+  item.structuredData["@type"] = "LocalBusiness";
   item.structuredData.geo = {
     "@type": "GeoCoordinates",
     latitude: 23.8103,
     longitude: 90.4125,
     publicRadiusMeters: 500,
+    publicVisibility: "public",
   };
   assert.deepEqual(readPublicKnowledgeMapPoint(item), {
     publicationId: "publication-mapped-service",
@@ -380,7 +382,23 @@ test("public structured disclosure removes private coordinates and credentials",
     latitude: 23.8103,
     longitude: 90.4125,
     radiusMeters: 500,
+    precision: "approximate",
   });
+  item.structuredData.geo.publicPrecision = "precise";
+  assert.equal(readPublicKnowledgeMapPoint(item).precision, "precise");
+  delete item.structuredData.geo.publicVisibility;
+  assert.equal(readPublicKnowledgeMapPoint(item), undefined);
+  item.structuredData.geo.publicVisibility = "private";
+  assert.equal(readPublicKnowledgeMapPoint(item), undefined);
+  item.structuredData.geo.publicVisibility = "unknown";
+  assert.equal(readPublicKnowledgeMapPoint(item), undefined);
+  item.structuredData.geo.publicVisibility = "public";
+  item.structuredData.geo.publicPrecision = "unknown";
+  assert.equal(readPublicKnowledgeMapPoint(item), undefined);
+  item.structuredData["@type"] = "Service";
+  assert.equal(readPublicKnowledgeMapPoint(item), undefined);
+  item.structuredData["@type"] = "LocalBusiness";
+  item.structuredData.geo.publicPrecision = undefined;
   item.structuredData.geo.publicRadiusMeters = 99;
   assert.equal(readPublicKnowledgeMapPoint(item), undefined);
 });

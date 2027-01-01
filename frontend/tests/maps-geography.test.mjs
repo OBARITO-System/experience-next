@@ -49,6 +49,7 @@ const publicResult = (overrides = {}) => ({
       latitude: 23.2427,
       longitude: 91.1195,
       publicRadiusMeters: 750,
+      publicVisibility: "public",
     },
   },
   selection: {
@@ -105,6 +106,27 @@ test("clustering keeps nearby antimeridian points in one cluster", () => {
   );
   assert.ok(Math.max(...longitudes) - Math.min(...longitudes) < 0.1);
   assert.equal(selectedClusterId(clusters, left.id), clusters[0].id);
+
+  const multiClusterFit = clusterFitCoordinates([
+    {
+      id: "west-side",
+      coordinate: left.location.coordinate,
+      records: [left],
+    },
+    {
+      id: "east-side",
+      coordinate: right.location.coordinate,
+      records: [right],
+    },
+  ]);
+  const multiClusterLongitudes = multiClusterFit.map(
+    (coordinate) => coordinate.longitude,
+  );
+  assert.ok(
+    Math.max(...multiClusterLongitudes) -
+      Math.min(...multiClusterLongitudes) <
+      0.1,
+  );
 });
 
 test("map filtering obeys category, administrative area, radius and bbox", () => {
@@ -248,7 +270,7 @@ test("public result conversion only promotes explicitly public map coordinates",
         structuredData: {
           ...publicResult().structuredData,
           geo: {
-            ...FIXTURE_GEO_OUTPUTS.legacyApproximate,
+            ...FIXTURE_GEO_OUTPUTS.malformedMissingVisibility,
             publicPrecision: "precise",
           },
         },
@@ -296,6 +318,18 @@ test("public Search provider forwards authorized geographic filters", async () =
   assert.equal(
     url.pathname,
     "/api/knowledge/v1/public/knowledge/search",
+  );
+
+  assert.equal(
+    mapRecordFromPublicKnowledge(
+      publicResult({
+        structuredData: {
+          ...publicResult().structuredData,
+          geo: FIXTURE_GEO_OUTPUTS.malformedMissingVisibility,
+        },
+      }),
+    ),
+    undefined,
   );
   assert.equal(url.searchParams.get("kind"), "business");
   assert.equal(url.searchParams.get("serviceType"), "pump");

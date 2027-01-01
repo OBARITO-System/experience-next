@@ -206,23 +206,32 @@ export const selectedClusterId = (
 const unwrapLongitude = (longitude: number, reference: number) =>
   reference + wrapLongitude(longitude - reference);
 
-export const clusterFitCoordinates = (clusters: readonly MapCluster[]) =>
-  clusters.flatMap((cluster) =>
-    cluster.records.flatMap((record) => {
-      const coordinate = record.location.coordinate;
-      return coordinate
-        ? [
-            {
-              latitude: coordinate.latitude,
-              longitude: unwrapLongitude(
-                coordinate.longitude,
-                cluster.coordinate.longitude,
-              ),
-            },
-          ]
-        : [];
-    }),
+export const clusterFitCoordinates = (clusters: readonly MapCluster[]) => {
+  const coordinates = clusters.flatMap((cluster) =>
+    cluster.records.flatMap((record) =>
+      record.location.coordinate ? [record.location.coordinate] : [],
+    ),
   );
+  if (!coordinates.length) return [];
+  const reference = coordinates.reduce(
+    (center, coordinate) => {
+      center.sine +=
+        Math.sin(coordinate.longitude * DEGREES_TO_RADIANS) /
+        coordinates.length;
+      center.cosine +=
+        Math.cos(coordinate.longitude * DEGREES_TO_RADIANS) /
+        coordinates.length;
+      return center;
+    },
+    { sine: 0, cosine: 0 },
+  );
+  const referenceLongitude =
+    Math.atan2(reference.sine, reference.cosine) / DEGREES_TO_RADIANS;
+  return coordinates.map((coordinate) => ({
+    ...coordinate,
+    longitude: unwrapLongitude(coordinate.longitude, referenceLongitude),
+  }));
+};
 
 export const clusterMapRecords = (
   records: readonly MapSearchRecord[],
