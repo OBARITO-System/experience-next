@@ -353,6 +353,16 @@ test("production Knowledge proxy preserves anonymous and guest search", async ()
     publicKnowledgeSearchUrl("cobalt & nickel", "en-US", 500),
     "/api/knowledge/v1/public/knowledge/search?q=cobalt+%26+nickel&language=en-US&limit=50",
   );
+  assert.equal(
+    publicKnowledgeSearchUrl("pump repair", "bn", {
+      cursor: "cursor-2",
+      kind: "business",
+      serviceType: "plumber",
+      areaServed: "Laksam",
+      limit: 20,
+    }),
+    "/api/knowledge/v1/public/knowledge/search?q=pump+repair&language=bn&limit=20&cursor=cursor-2&kind=business&serviceType=plumber&areaServed=Laksam",
+  );
   const calls = [];
   let sessionLoads = 0;
   const fetcher = async (input, init) => {
@@ -427,6 +437,21 @@ test("production Knowledge proxy preserves anonymous and guest search", async ()
   assert.equal(
     headers.get("cookie"),
     "obarito_session=fixture-session-token-1234567890abcdef",
+  );
+
+  await proxyKnowledgeResource(
+    new Request(
+      "https://frontend.example/api/knowledge/v1/public/knowledge/search?q=pump&cursor=next&kind=business&serviceType=plumber&areaServed=Laksam&token=not-forwarded",
+    ),
+    {
+      path: ["v1", "public", "knowledge", "search"],
+      experienceUrl: "http://experience:3080",
+      fetcher,
+    },
+  );
+  assert.equal(
+    calls[2].input,
+    "http://experience:3080/api/obarito/knowledge/v1/public/knowledge/search?q=pump&cursor=next&kind=business&serviceType=plumber&areaServed=Laksam",
   );
   assert.equal(headers.get("origin"), "http://experience:3080");
   assert.equal(headers.get("authorization"), null);

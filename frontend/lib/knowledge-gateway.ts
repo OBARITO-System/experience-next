@@ -1,6 +1,28 @@
 const SESSION_COOKIE = "obarito_session";
 const JSON_TYPE = "application/json";
-const FORWARDED_QUERY_KEYS = ["q", "language", "limit"] as const;
+const FORWARDED_QUERY_KEYS = [
+  "q",
+  "language",
+  "limit",
+  "cursor",
+  "kind",
+  "serviceType",
+  "areaServed",
+  "lat",
+  "lon",
+  "radiusKm",
+] as const;
+
+export type PublicKnowledgeSearchOptions = {
+  limit?: number;
+  cursor?: string;
+  kind?: string;
+  serviceType?: string;
+  areaServed?: string;
+  lat?: number;
+  lon?: number;
+  radiusKm?: number;
+};
 
 export const validateKnowledgePath = (path: readonly string[]) =>
   path.length > 0 &&
@@ -9,13 +31,38 @@ export const validateKnowledgePath = (path: readonly string[]) =>
 export const publicKnowledgeSearchUrl = (
   query: string,
   language: string,
-  limit = 10,
+  options: number | PublicKnowledgeSearchOptions = 10,
 ) => {
-  const params = new URLSearchParams({
-    q: query.trim().slice(0, 500),
-    language: language.trim().slice(0, 35) || "en",
-    limit: String(Math.min(50, Math.max(1, Math.trunc(limit)))),
-  });
+  const settings: PublicKnowledgeSearchOptions =
+    typeof options === "number" ? { limit: options } : options;
+  const boundedText = (value: string | undefined, length: number) =>
+    value?.trim().slice(0, length);
+  const params = new URLSearchParams();
+  params.set("q", query.trim().slice(0, 500));
+  params.set("language", language.trim().slice(0, 35) || "en");
+  params.set(
+    "limit",
+    String(Math.min(50, Math.max(1, Math.trunc(settings.limit ?? 10)))),
+  );
+  const textFilters = [
+    ["cursor", settings.cursor, 64],
+    ["kind", settings.kind, 80],
+    ["serviceType", settings.serviceType, 120],
+    ["areaServed", settings.areaServed, 120],
+  ] as const;
+  for (const [name, value, max] of textFilters) {
+    const bounded = boundedText(value, max);
+    if (bounded) params.set(name, bounded);
+  }
+  for (const [name, value] of [
+    ["lat", settings.lat],
+    ["lon", settings.lon],
+    ["radiusKm", settings.radiusKm],
+  ] as const) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      params.set(name, String(value));
+    }
+  }
   return `/api/knowledge/v1/public/knowledge/search?${params.toString()}`;
 };
 
