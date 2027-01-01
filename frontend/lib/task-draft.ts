@@ -67,6 +67,7 @@ export type TaskDraftExecution = {
   status: "executing" | "completed" | "failed";
   dispatchStatus: "pending" | "started" | "settled";
   receiptId?: string;
+  version?: string;
   error?: string;
   result?: Record<string, unknown>;
 };
@@ -102,6 +103,7 @@ export type TaskDraft = {
   execution?: TaskDraftExecution;
   pausedFrom?: Exclude<DraftState, "paused" | "completed" | "cancelled">;
   parentExecutionId?: string;
+  parentExecutionVersion?: string;
   completionAction?: "amend" | "cancel";
   inputs: TaskDraftInput[];
   history: DraftHistoryEntry[];
@@ -711,7 +713,6 @@ const extractionPatterns = (
     const registration = text.match(
       /(?:register|open|create)\s+(.+?)\s+(?:shop|business)\s+(?:in|for)\s+(.+?)(?=[.!?]|$)/i,
     );
-    const inArea = text.match(/\bin\s+([A-Za-z][A-Za-z .'-]{1,80})(?=[,.!?;]|$)/i);
     const electrical = /\b(?:electrical|electrician|electric)\b/i.test(text);
     const responsible = text.match(
       /(?:responsible person|contact|owner)(?:\s+is|\s*:)\s*([A-Za-z][A-Za-z .'-]{1,80})(?=[,.!?;]|$)/i,
@@ -723,15 +724,12 @@ const extractionPatterns = (
       values.contactName ??= prefix.split(/\s+/)[0] ?? prefix;
       values.serviceArea ??= cleanPhrase(registration[2]);
       values.serviceType ??= electrical ? "Electrical services" : "Local services";
-    } else if (inArea) {
-      values.serviceArea ??= cleanPhrase(inArea[1]);
     }
     if (responsible?.[1]) values.contactName = cleanPhrase(responsible[1]);
     const electricalOnly = text.match(
       /(?:service|business type)(?:\s+is|\s*:)\s*([^,.!?;]+)/i,
     );
     if (electricalOnly?.[1]) values.serviceType = cleanPhrase(electricalOnly[1]);
-    else if (electrical) values.serviceType ??= "Electrical services";
   }
 
   if (definition.service === "workspace") {
@@ -855,6 +853,9 @@ export const taskDraftFingerprint = (draft: TaskDraft) =>
       owner: taskDraftOwnerKey(draft.owner),
       organization: draft.activeOrganizationId ?? null,
       workspace: draft.activeWorkspaceId ?? null,
+      parentExecutionId: draft.parentExecutionId ?? null,
+      parentExecutionVersion: draft.parentExecutionVersion ?? null,
+      completionAction: draft.completionAction ?? null,
       values: draft.values,
       sourceRefs: draft.sourceRefs,
     }),
@@ -893,7 +894,12 @@ export const confirmTaskDraft = (draft: TaskDraft, now = new Date()) => {
 const confirmationIsCurrent = (draft: TaskDraft, confirmationId: string) =>
   draft.state === "confirmation" &&
   draft.confirmation?.id === confirmationId &&
+  draft.confirmation.draftId === draft.id &&
   draft.confirmation.draftRevision === draft.revision &&
+  draft.confirmation.action === draft.intendedAction &&
+  draft.confirmation.recipient ===
+    (draft.values.recipient ??
+      getTaskDraftDefinition(draft.intendedAction)?.recipient) &&
   draft.confirmation.fingerprint === taskDraftFingerprint(draft);
 
 export const beginTaskDraftExecution = (
@@ -939,9 +945,18 @@ export const settleTaskDraftExecution = (
   draft: TaskDraft,
   executionId: string,
   result:
-    | { status: "completed"; receiptId: string; result?: Record<string, unknown> }
+    | {
+        status: "completed";
+        receiptId: string;
+        result?: Record<string, unknown>;
+        version?: string;
+      }
     | { status: "failed"; error: string }
-    | { status: "executing"; result?: Record<string, unknown> },
+    | {
+        status: "executing";
+        result?: Record<string, unknown>;
+        version?: string;
+      },
   now = new Date(),
 ) => {
   if (draft.execution?.id !== executionId) {
@@ -963,12 +978,19 @@ export const settleTaskDraftExecution = (
         status,
         dispatchStatus: "settled",
         ...(result.status === "completed"
-          ? { receiptId: result.receiptId, result: result.result }
+          ? {
+              receiptId: result.receiptId,
+              result: result.result,
+              ...("version" in result && result.version
+                ? { version: result.version }
+                : {}),
+            }
           : {}),
         ...(result.status === "failed" ? { error: result.error } : {}),
         ...(result.status === "executing" && result.result
           ? { result: result.result }
           : {}),
+        ...(result.version ? { version: result.version } : {}),
       },
     },
     now,
@@ -1085,13 +1107,17 @@ export const undoTaskDraft = (draft: TaskDraft, now = new Date()) => {
   if (!draft.permissions.canEdit) {
     throw new Error("The current draft revision cannot be changed.");
   }
-  return {
+  const restored = {
     ...draft,
     ...previous.snapshot,
     revision: draft.revision + 1,
+    ...(previous.snapshot.state === "confirmation"
+      ? { state: "collecting" as const, confirmation: undefined }
+      : {}),
     history: draft.history.slice(0, -1),
     updatedAt: now.toISOString(),
   };
+  return refreshDraftState(restored);
 };
 
 export const createCompletedRecordChange = (
@@ -1105,6 +1131,11 @@ export const createCompletedRecordChange = (
     !draft.execution.id
   ) {
     throw new Error("A completed record receipt is required.");
+  }
+  if (!draft.execution.version) {
+    throw new Error(
+      "The completed record has no authoritative ETag; it must be reloaded before amendment or cancellation.",
+    );
   }
   const next = createTaskDraft({
     owner: draft.owner,
@@ -1122,6 +1153,7 @@ export const createCompletedRecordChange = (
   return {
     ...refreshDraftState(next),
     parentExecutionId: draft.execution.id,
+    parentExecutionVersion: draft.execution.version,
     completionAction: action,
   };
 };
@@ -1155,7 +1187,17 @@ export const taskDraftReadback = (draft: TaskDraft) => {
     );
   return [
     `### ${definition?.title ?? "Service request"} · version ${draft.revision}`,
+    `- Intended action: ${draft.intendedAction}`,
     ...values,
+    ...(draft.parentExecutionId
+      ? [`- Completed record: ${draft.parentExecutionId}`]
+      : []),
+    ...(draft.parentExecutionVersion
+      ? [`- Completed record version: ${draft.parentExecutionVersion}`]
+      : []),
+    ...(draft.completionAction
+      ? [`- Change: ${draft.completionAction}`]
+      : []),
     `- State: ${draft.state}`,
   ].join("\n");
 };
@@ -1171,6 +1213,67 @@ const readStringRecord = (value: unknown) => {
     result[key] = child;
   }
   return result;
+};
+
+const readConfirmation = (
+  candidate: unknown,
+): TaskDraftConfirmation | undefined => {
+  if (
+    !isRecord(candidate) ||
+    !boundedId(candidate.id) ||
+    !boundedId(candidate.draftId) ||
+    !Number.isInteger(candidate.draftRevision) ||
+    typeof candidate.action !== "string" ||
+    typeof candidate.recipient !== "string" ||
+    !boundedText(candidate.fingerprint, 40_000) ||
+    typeof candidate.createdAt !== "string"
+  ) {
+    return;
+  }
+  return {
+    id: candidate.id,
+    draftId: candidate.draftId,
+    draftRevision: candidate.draftRevision as number,
+    action: candidate.action,
+    recipient: candidate.recipient,
+    fingerprint: candidate.fingerprint,
+    createdAt: candidate.createdAt,
+  };
+};
+
+const readExecution = (candidate: unknown): TaskDraftExecution | undefined => {
+  if (
+    !isRecord(candidate) ||
+    typeof candidate.id !== "string" ||
+    !boundedId(candidate.id, 300) ||
+    typeof candidate.operation !== "string" ||
+    typeof candidate.idempotencyKey !== "string" ||
+    candidate.idempotencyKey.length > 200 ||
+    !["executing", "completed", "failed"].includes(candidate.status as string) ||
+    !["pending", "started", "settled"].includes(
+      candidate.dispatchStatus as string,
+    )
+  ) {
+    return;
+  }
+  return {
+    id: candidate.id,
+    operation: candidate.operation,
+    idempotencyKey: candidate.idempotencyKey,
+    status: candidate.status as TaskDraftExecution["status"],
+    dispatchStatus:
+      candidate.dispatchStatus as TaskDraftExecution["dispatchStatus"],
+    ...(typeof candidate.receiptId === "string"
+      ? { receiptId: candidate.receiptId }
+      : {}),
+    ...(typeof candidate.version === "string"
+      ? { version: candidate.version }
+      : {}),
+    ...(typeof candidate.error === "string" ? { error: candidate.error } : {}),
+    ...(isRecord(candidate.result)
+      ? { result: candidate.result as Record<string, unknown> }
+      : {}),
+  };
 };
 
 export const readTaskDraft = (
@@ -1197,6 +1300,7 @@ export const readTaskDraft = (
     "execution",
     "pausedFrom",
     "parentExecutionId",
+    "parentExecutionVersion",
     "completionAction",
     "inputs",
     "history",
@@ -1267,20 +1371,28 @@ export const readTaskDraft = (
   }
   const inputs: TaskDraftInput[] = [];
   for (const input of value.inputs) {
+    const inputValues = isRecord(input)
+      ? readStringRecord(input.values)
+      : undefined;
     if (
       !isRecord(input) ||
       !boundedId(input.messageId) ||
       typeof input.text !== "string" ||
       sensitiveKey.test(input.text) ||
       privatePath.test(input.text) ||
-      !readStringRecord(input.values)
+      !inputValues
     ) {
+      return;
+    }
+    try {
+      validateDraftValues(definitions[value.intendedAction], inputValues);
+    } catch {
       return;
     }
     inputs.push({
       messageId: input.messageId,
       text: input.text,
-      values: readStringRecord(input.values)!,
+      values: inputValues,
     });
   }
   const history: DraftHistoryEntry[] = [];
@@ -1308,6 +1420,27 @@ export const readTaskDraft = (
       missing: entry.snapshot.missing as string[],
       uncertain: entry.snapshot.uncertain as string[],
     };
+    try {
+      validateDraftValues(definitions[value.intendedAction], historyValues);
+    } catch {
+      return;
+    }
+    if (entry.snapshot.confirmation !== undefined) {
+      const confirmation = readConfirmation(entry.snapshot.confirmation);
+      if (
+        !confirmation ||
+        confirmation.draftId !== value.id ||
+        confirmation.action !== value.intendedAction
+      ) {
+        return;
+      }
+      historySnapshot.confirmation = confirmation;
+    }
+    if (entry.snapshot.execution !== undefined) {
+      const execution = readExecution(entry.snapshot.execution);
+      if (!execution) return;
+      historySnapshot.execution = execution;
+    }
     history.push({
       revision: entry.revision as number,
       reason: entry.reason,
@@ -1316,59 +1449,33 @@ export const readTaskDraft = (
   }
   let confirmation: TaskDraftConfirmation | undefined;
   if (value.confirmation !== undefined) {
-    const candidate = value.confirmation;
+    confirmation = readConfirmation(value.confirmation);
     if (
-      !isRecord(candidate) ||
-      !boundedId(candidate.id) ||
-      !boundedId(candidate.draftId) ||
-      !Number.isInteger(candidate.draftRevision) ||
-      typeof candidate.action !== "string" ||
-      typeof candidate.recipient !== "string" ||
-      typeof candidate.fingerprint !== "string" ||
-      typeof candidate.createdAt !== "string"
+      !confirmation ||
+      confirmation.draftId !== value.id ||
+      confirmation.action !== value.intendedAction
     ) {
       return;
     }
-    confirmation = {
-      id: candidate.id,
-      draftId: candidate.draftId,
-      draftRevision: candidate.draftRevision as number,
-      action: candidate.action,
-      recipient: candidate.recipient,
-      fingerprint: candidate.fingerprint,
-      createdAt: candidate.createdAt,
-    };
   }
   let execution: TaskDraftExecution | undefined;
   if (value.execution !== undefined) {
-    const candidate = value.execution;
-    if (
-      !isRecord(candidate) ||
-      typeof candidate.id !== "string" ||
-      typeof candidate.operation !== "string" ||
-      typeof candidate.idempotencyKey !== "string" ||
-      !["executing", "completed", "failed"].includes(candidate.status as string) ||
-      !["pending", "started", "settled"].includes(
-        candidate.dispatchStatus as string,
-      )
-    ) {
-      return;
-    }
-    execution = {
-      id: candidate.id,
-      operation: candidate.operation,
-      idempotencyKey: candidate.idempotencyKey,
-      status: candidate.status as TaskDraftExecution["status"],
-      dispatchStatus:
-        candidate.dispatchStatus as TaskDraftExecution["dispatchStatus"],
-      ...(typeof candidate.receiptId === "string"
-        ? { receiptId: candidate.receiptId }
-        : {}),
-      ...(typeof candidate.error === "string" ? { error: candidate.error } : {}),
-      ...(isRecord(candidate.result)
-        ? { result: candidate.result as Record<string, unknown> }
-        : {}),
-    };
+    execution = readExecution(value.execution);
+    if (!execution) return;
+  }
+  if (
+    (value.completionAction !== undefined &&
+      (typeof value.parentExecutionId !== "string" ||
+        !boundedId(value.parentExecutionId, 300) ||
+        typeof value.parentExecutionVersion !== "string" ||
+        !boundedText(value.parentExecutionVersion, 512) ||
+        !["amend", "cancel"].includes(value.completionAction as string))) ||
+    ((value.parentExecutionId !== undefined ||
+      value.parentExecutionVersion !== undefined) &&
+      (value.completionAction !== "amend" &&
+        value.completionAction !== "cancel"))
+  ) {
+    return;
   }
   return {
     schemaVersion: TASK_DRAFT_SCHEMA_VERSION,
@@ -1403,6 +1510,9 @@ export const readTaskDraft = (
       : {}),
     ...(typeof value.parentExecutionId === "string"
       ? { parentExecutionId: value.parentExecutionId }
+      : {}),
+    ...(typeof value.parentExecutionVersion === "string"
+      ? { parentExecutionVersion: value.parentExecutionVersion }
       : {}),
     ...(value.completionAction === "amend" || value.completionAction === "cancel"
       ? { completionAction: value.completionAction }
@@ -1596,6 +1706,7 @@ export type ConversationDraftResult = {
   message: string;
   draft?: TaskDraft;
   execute?: boolean;
+  reconcile?: boolean;
 };
 
 export const processConversationDraftInput = (
@@ -1689,7 +1800,10 @@ export const processConversationDraftInput = (
   } else if (
     lower === "retry" ||
     lower === "retry submission" ||
-    lower === "retry confirmed version"
+    lower === "retry confirmed version" ||
+    lower === "check status" ||
+    lower === "reload service status" ||
+    lower === "resume interrupted submission"
   ) {
     if (draft.state === "executing") {
       return {
@@ -1697,10 +1811,18 @@ export const processConversationDraftInput = (
         message:
           "The confirmed operation is already pending with the same idempotency key.",
         draft,
+        reconcile: true,
       };
     }
     draft = retryTaskDraftExecution(draft);
   } else {
+    const definition = getTaskDraftDefinition(draft.intendedAction);
+    if (
+      !definition ||
+      Object.keys(extractionPatterns(definition, text)).length === 0
+    ) {
+      return { handled: false, message: "" };
+    }
     draft = applyTaskDraftInput(draft, text, messageId);
   }
   saveTaskDraft(draft, storage);

@@ -33,10 +33,14 @@ import {
   currentTaskDraftOwner,
   currentTaskDraftScope,
   draftOwnerFromUser,
+  taskDraftOwnerReady,
 } from "@/lib/task-draft-owner";
-import { executeTaskDraftService } from "@/lib/task-draft-service";
+import {
+  executeTaskDraftService,
+  reconcileTaskDraftService,
+} from "@/lib/task-draft-service";
 import { WORKSPACE_CATALOG_STATUS } from "@/lib/workspace-catalog-contract";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const fieldClass =
   "w-full rounded-xl border border-[#d9adb9] bg-white px-3 py-2.5 text-sm text-[#3d1824] outline-none focus:border-[#7d1f3b] focus:ring-2 focus:ring-[#a84c69]/20";
@@ -115,6 +119,7 @@ const DraftEditor = ({
   const [values, setValues] = useState<Record<string, string>>(draft.values);
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
+  const reconciledExecution = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     setValues(draft.values);
@@ -190,6 +195,42 @@ const DraftEditor = ({
       setWorking(false);
     }
   };
+
+  const reconcile = async () => {
+    setWorking(true);
+    setNotice("");
+    try {
+      const reconciled = await reconcileTaskDraftService(draft);
+      onDraftChange(reconciled);
+      if (reconciled.state === "executing") {
+        setNotice(
+          "The authoritative service still reports this operation as pending. The same idempotency key is retained.",
+        );
+      } else if (reconciled.state === "failed") {
+        setNotice(
+          reconciled.execution?.error ??
+            "The service reported a failed operation.",
+        );
+      }
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  useEffect(() => {
+    const executionId = draft.execution?.id;
+    if (
+      draft.state !== "executing" ||
+      !executionId ||
+      reconciledExecution.current === executionId
+    ) {
+      return;
+    }
+    reconciledExecution.current = executionId;
+    void reconcile();
+  }, [draft, reconcile]);
 
   const terminal =
     draft.state === "completed" || draft.state === "cancelled";
@@ -385,6 +426,16 @@ const DraftEditor = ({
               : "Retry with the same idempotency key"}
           </button>
         )}
+        {draft.state === "executing" && (
+          <button
+            type="button"
+            className={primaryButton}
+            disabled={working}
+            onClick={() => void reconcile()}
+          >
+            {working ? "Checking…" : "Reload authoritative service status"}
+          </button>
+        )}
         {draft.state !== "paused" && !terminal && (
           <button
             type="button"
@@ -486,14 +537,27 @@ const ServiceRecords = ({
   const [records, setRecords] = useState<Record<string, unknown>[]>([]);
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const requestNumber = useRef(0);
+  const abort = useRef<AbortController | undefined>(undefined);
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    abort.current?.abort();
+    const controller = new AbortController();
+    abort.current = controller;
+    const requestId = ++requestNumber.current;
     setLoading(true);
     setNotice("");
     try {
       const response = await requestProductService<unknown>({
         path: section.path,
+        signal: controller.signal,
       });
+      if (
+        controller.signal.aborted ||
+        requestId !== requestNumber.current
+      ) {
+        return;
+      }
       const items = recordsFromPayload(response.data);
       setRecords(items);
       setNotice(
@@ -502,16 +566,31 @@ const ServiceRecords = ({
           : "",
       );
     } catch (error) {
+      if (
+        controller.signal.aborted ||
+        requestId !== requestNumber.current
+      ) {
+        return;
+      }
       setRecords([]);
       setNotice(errorMessage(error));
     } finally {
-      setLoading(false);
+      if (
+        !controller.signal.aborted &&
+        requestId === requestNumber.current
+      ) {
+        setLoading(false);
+      }
     }
-  };
+  }, [section.path, section.title]);
 
   useEffect(() => {
     void load();
-  }, [section]);
+    return () => {
+      requestNumber.current += 1;
+      abort.current?.abort();
+    };
+  }, [load]);
 
   const selectScope = (record: Record<string, unknown>) => {
     if (!draft) return;
@@ -620,8 +699,12 @@ const ServiceRecords = ({
   );
 };
 
-const ownerLabel = (owner: DraftOwner) =>
-  owner.kind === "authenticated" ? "Authenticated account" : "Guest scope";
+const ownerLabel = (owner: DraftOwner | undefined) =>
+  owner === undefined
+    ? "Resolving authorized scope"
+    : owner.kind === "authenticated"
+      ? "Authenticated account"
+      : "Guest scope";
 
 export const ProductServicePage = ({
   service,
@@ -629,8 +712,8 @@ export const ProductServicePage = ({
   service: DraftService;
 }) => {
   const definition = PRODUCT_SERVICES[service] as ProductServiceDefinition;
-  const [owner, setOwner] = useState<DraftOwner>(() =>
-    currentTaskDraftOwner(),
+  const [owner, setOwner] = useState<DraftOwner | undefined>(() =>
+    taskDraftOwnerReady() ? currentTaskDraftOwner() : undefined,
   );
   const [activeSection, setActiveSection] = useState(
     definition.sections[0].id,
@@ -650,25 +733,34 @@ export const ProductServicePage = ({
   useEffect(() => {
     let active = true;
     const initialize = async () => {
-      let nextOwner = draftOwnerFromUser(undefined);
       try {
         const response = await fetch("/api/chat");
-        if (response.ok) {
-          const body = (await response.json()) as { user?: unknown };
-          nextOwner = draftOwnerFromUser(body.user);
+        if (!response.ok) {
+          if (active) {
+            setNotice(
+              "The authorized account scope is unavailable. Draft reads and mutations are disabled.",
+            );
+          }
+          return;
         }
+        const body = (await response.json()) as { user?: unknown };
+        const nextOwner = draftOwnerFromUser(body.user);
+        if (!active) return;
+        configureTaskDraftOwner(nextOwner);
+        setOwner(nextOwner);
+        loadDraft(nextOwner);
       } catch {
-        setNotice(
-          "Account verification is unavailable. Only the local guest scope is shown.",
-        );
+        if (active) {
+          setNotice(
+            "Account verification is unavailable. Draft reads and mutations are disabled.",
+          );
+        }
       }
-      if (!active) return;
-      configureTaskDraftOwner(nextOwner);
-      setOwner(nextOwner);
-      loadDraft(nextOwner);
     };
     void initialize();
-    const draftChanged = () => loadDraft(currentTaskDraftOwner());
+    const draftChanged = () => {
+      if (taskDraftOwnerReady()) loadDraft(currentTaskDraftOwner());
+    };
     const storageChanged = (event: StorageEvent) => {
       if (event.key?.startsWith("obarito:task-drafts")) draftChanged();
     };
@@ -702,6 +794,12 @@ export const ProductServicePage = ({
   };
 
   const startDraft = () => {
+    if (!owner) {
+      setNotice(
+        "The authorized account scope is still resolving. No draft was created.",
+      );
+      return;
+    }
     try {
       updateDraft(
         saveTaskDraft(
@@ -811,12 +909,22 @@ export const ProductServicePage = ({
               {notice}
             </p>
           )}
-          <ServiceRecords
-            definition={definition}
-            section={selectedSection}
-            draft={draft}
-            onDraftChange={updateDraft}
-          />
+          {owner ? (
+            <ServiceRecords
+              definition={definition}
+              section={selectedSection}
+              draft={draft}
+              onDraftChange={updateDraft}
+            />
+          ) : (
+            <p
+              className="rounded-2xl border border-[#ead8dd] bg-white p-4 text-sm text-[#71545e]"
+              role="status"
+            >
+              Resolving the authorized account before reading service records
+              or drafts.
+            </p>
+          )}
 
           {draft ? (
             <DraftEditor draft={draft} onDraftChange={updateDraft} />
@@ -832,6 +940,7 @@ export const ProductServicePage = ({
               <button
                 type="button"
                 className={`${primaryButton} mt-4`}
+                disabled={!owner}
                 onClick={startDraft}
               >
                 {getTaskDraftDefinition(definition.draftAction)?.title ??

@@ -12,12 +12,28 @@ import {
   readConversationLinkPayload,
   type ConversationLink,
 } from "./generation-protocol.ts";
+import {
+  conversationIdentityScope,
+  type ConversationIdentityScope,
+} from "./conversation-scope.ts";
+import {
+  isProvisionalConversationId,
+  provisionalConversationId,
+} from "./conversation-provisional.ts";
 
 export {
   readGenerationStart,
   readGenerationStartHeaders,
   type ConversationLink,
 } from "./generation-protocol.ts";
+export {
+  isProvisionalConversationId,
+  provisionalConversationId,
+} from "./conversation-provisional.ts";
+export {
+  conversationIdentityScope,
+  type ConversationIdentityScope,
+} from "./conversation-scope.ts";
 
 type ConversationPart = Exclude<ThreadMessageLike["content"], string>[number];
 type ConversationSourcePart = Extract<
@@ -28,11 +44,6 @@ type ConversationSourcePart = Extract<
 export type ConversationPage = {
   messages: readonly unknown[];
   nextCursor?: string;
-};
-
-export type ConversationIdentityScope = {
-  kind: "guest" | "authenticated";
-  id: string;
 };
 
 export type ConversationSummary = {
@@ -52,47 +63,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isConversationId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
 
-export const conversationIdentityScope = (
-  user: unknown,
-): ConversationIdentityScope => {
-  if (!isRecord(user)) return { kind: "guest", id: "guest" };
-  const kind = user.obaritoKind === "guest" ? "guest" : "authenticated";
-  const id =
-    typeof user.id === "string"
-      ? user.id
-      : typeof user.userId === "string"
-        ? user.userId
-        : typeof user.name === "string"
-          ? user.name
-          : kind;
-  return { kind, id };
-};
-
 export const conversationStoreKey = (scope: ConversationIdentityScope) =>
   `obarito-conversations:${scope.kind}:${scope.id}`;
-
-const conversationScopeHash = (scope: ConversationIdentityScope) => {
-  let hash = 2166136261;
-  for (const character of `${scope.kind}:${scope.id}`) {
-    hash ^= character.charCodeAt(0);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-};
-
-export const provisionalConversationId = (
-  scope: ConversationIdentityScope,
-  threadId: string,
-) => `local:${conversationScopeHash(scope)}:${threadId}`;
-
-export const isProvisionalConversationId = (value: string) =>
-  /^local:[0-9a-f]{8}:[A-Za-z0-9._:-]{1,128}$/.test(value);
 
 export const conversationLinkKey = (remoteId: string) =>
   `obarito-conversation-link:${remoteId}`;
 
-const browserConversationStorage = () =>
-  typeof window === "undefined" ? undefined : window.localStorage;
+const browserConversationStorage = () => {
+  if (typeof window === "undefined") return;
+  try {
+    return window.localStorage;
+  } catch {
+    return;
+  }
+};
 
 export const rememberConversationLink = (
   remoteId: string,

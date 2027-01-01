@@ -37,10 +37,27 @@ export const taskDraftServiceRequest = (
   }
   const definition = getTaskDraftDefinition(draft.intendedAction);
   if (!definition) throw new Error("The draft action is unavailable.");
+  if (
+    draft.completionAction &&
+    (!draft.parentExecutionId || !draft.parentExecutionVersion)
+  ) {
+    throw new Error(
+      "Completed-record mutations require the parent execution and ETag.",
+    );
+  }
+  if (
+    !draft.completionAction &&
+    (draft.parentExecutionId || draft.parentExecutionVersion)
+  ) {
+    throw new Error("The completed-record mutation action is missing.");
+  }
   return {
     path: platformPath(definition.path),
     method: definition.method,
     idempotencyKey: draft.execution.idempotencyKey,
+    ...(draft.parentExecutionVersion
+      ? { expectedVersion: draft.parentExecutionVersion }
+      : {}),
     body: {
       schemaVersion: 1,
       draftId: draft.id,
@@ -87,6 +104,60 @@ const receiptId = (value: unknown) => {
 };
 
 type ServiceRequester = typeof requestProductService;
+
+const failureStatus = (status: string | undefined) =>
+  status !== undefined &&
+  ["failed", "rejected", "cancelled", "denied", "expired", "error"].includes(
+    status,
+  );
+
+const serviceSettlement = (
+  draft: TaskDraft,
+  executionId: string,
+  response: {
+    data: Record<string, unknown>;
+    version?: string;
+  },
+) => {
+  const status = statusText(response.data);
+  const receipt = receiptId(response.data);
+  if (failureStatus(status)) {
+    const detail =
+      typeof response.data.detail === "string"
+        ? response.data.detail
+        : typeof response.data.error === "string"
+          ? response.data.error
+          : `The service reported ${status}.`;
+    return settleTaskDraftExecution(draft, executionId, {
+      status: "failed",
+      error: detail,
+    });
+  }
+  return settleTaskDraftExecution(
+    draft,
+    executionId,
+    status === "completed" ||
+      status === "succeeded" ||
+      status === "success"
+      ? receipt
+        ? {
+            status: "completed",
+            receiptId: receipt,
+            result: response.data,
+            ...(response.version ? { version: response.version } : {}),
+          }
+        : {
+            status: "failed",
+            error:
+              "The service completed without a receipt identifier; no completion was claimed.",
+          }
+      : {
+          status: "executing",
+          result: response.data,
+          ...(response.version ? { version: response.version } : {}),
+        },
+  );
+};
 
 const quarantineSettlement = (
   storage: TaskDraftStorage | undefined,
@@ -135,10 +206,41 @@ export const executeTaskDraftService = async (
       return;
     }
   })();
-  const started = saveTaskDraft(
-    markTaskDraftExecutionStarted(draft, execution.id),
-    effectiveStorage,
-  );
+  const claim = () => {
+    const current = activeTaskDraft(
+      draft.owner,
+      draft.service,
+      taskDraftScope(draft),
+      effectiveStorage,
+    );
+    if (
+      current &&
+      (current.id !== draft.id ||
+        current.revision !== draft.revision ||
+        current.execution?.id !== draft.execution?.id ||
+        current.execution.dispatchStatus !== "pending")
+    ) {
+      return { draft: current, claimed: false };
+    }
+    return {
+      draft: saveTaskDraft(
+        markTaskDraftExecutionStarted(draft, execution.id),
+        effectiveStorage,
+      ),
+      claimed: true,
+    };
+  };
+  const lockManager =
+    typeof navigator !== "undefined" ? navigator.locks : undefined;
+  const claimed =
+    lockManager !== undefined
+      ? await lockManager.request(
+          `obarito-draft-dispatch:${taskDraftOwnerKey(draft.owner)}:${execution.id}`,
+          claim,
+        )
+      : claim();
+  const started = claimed.draft;
+  if (!claimed.claimed) return started;
   const stillCurrent = () => {
     const current = activeTaskDraft(
       draft.owner,
@@ -173,29 +275,13 @@ export const executeTaskDraftService = async (
         ) ?? started
       );
     }
-    const status = statusText(response.data);
-    const receipt = receiptId(response.data);
-    const settled = settleTaskDraftExecution(
+    const settled = serviceSettlement(
       started,
       execution.id,
-      status === "completed" ||
-        status === "succeeded" ||
-        status === "success"
-        ? receipt
-          ? {
-              status: "completed",
-              receiptId: receipt,
-              result: record(response.data) ? response.data : undefined,
-            }
-          : {
-              status: "failed",
-              error:
-                "The service completed without a receipt identifier; no completion was claimed.",
-            }
-        : {
-            status: "executing",
-            ...(record(response.data) ? { result: response.data } : {}),
-          },
+      response as {
+        data: Record<string, unknown>;
+        version?: string;
+      },
     );
     return saveTaskDraft(settled, effectiveStorage);
   } catch (error) {
@@ -226,6 +312,75 @@ export const executeTaskDraftService = async (
       settleTaskDraftExecution(started, execution.id, {
         status: "failed",
         error: message,
+      }),
+      effectiveStorage,
+    );
+  }
+};
+
+export const reconcileTaskDraftService = async (
+  draft: TaskDraft,
+  {
+    storage,
+    requester = requestProductService,
+    signal,
+  }: {
+    storage?: TaskDraftStorage;
+    requester?: ServiceRequester;
+    signal?: AbortSignal;
+  } = {},
+) => {
+  const execution = draft.execution;
+  if (!execution || draft.state !== "executing") {
+    throw new Error("There is no executing operation to reconcile.");
+  }
+  const effectiveStorage = (() => {
+    if (storage || typeof window === "undefined") return storage;
+    try {
+      return window.localStorage;
+    } catch {
+      return;
+    }
+  })();
+  const current =
+    effectiveStorage &&
+    activeTaskDraft(
+      draft.owner,
+      draft.service,
+      taskDraftScope(draft),
+      effectiveStorage,
+    );
+  if (
+    current &&
+    (current.id !== draft.id ||
+      current.revision !== draft.revision ||
+      current.execution?.id !== execution.id)
+  ) {
+    return current;
+  }
+  try {
+    const response = await requester<Record<string, unknown>>({
+      ...taskDraftServiceRequest(draft),
+      ...(signal ? { signal } : {}),
+    });
+    const settled = serviceSettlement(
+      draft,
+      execution.id,
+      response as {
+        data: Record<string, unknown>;
+        version?: string;
+      },
+    );
+    return saveTaskDraft(settled, effectiveStorage);
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : "The service status could not be reloaded.";
+    return saveTaskDraft(
+      settleTaskDraftExecution(draft, execution.id, {
+        status: "executing",
+        result: { reconciliationError: message },
       }),
       effectiveStorage,
     );

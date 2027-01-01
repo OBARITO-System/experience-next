@@ -418,6 +418,29 @@ test("guest and authenticated conversation identity is isolated", async () => {
   );
 });
 
+test("provisional conversation identities do not collide on 32-bit scope hashes", async () => {
+  const { provisionalConversationId } = await import(
+    "../lib/conversation-engine.ts"
+  );
+  const first = provisionalConversationId(
+    { kind: "guest", id: "2xx0c720cd" },
+    "thread-1",
+  );
+  const second = provisionalConversationId(
+    { kind: "guest", id: "masxob2p41" },
+    "thread-1",
+  );
+
+  assert.notEqual(first, second);
+  assert.equal(
+    provisionalConversationId(
+      { kind: "guest", id: "2xx0c720cd" },
+      "thread-1",
+    ),
+    first,
+  );
+});
+
 test("generation ACKs are fail-closed and map provisional conversations", async () => {
   const {
     provisionalConversationId,

@@ -227,7 +227,7 @@ const Composer: FC<{ simple?: boolean }> = ({ simple = false }) => {
         autoFocus
         aria-label="Message input"
       />
-      {!simple && <ComposerAction />}
+      {simple ? <SimpleComposerAction /> : <ComposerAction />}
     </div>
   );
 
@@ -243,6 +243,24 @@ const Composer: FC<{ simple?: boolean }> = ({ simple = false }) => {
     </ComposerPrimitive.Root>
   );
 };
+
+const SimpleComposerAction: FC = () => (
+  <AuiIf condition={(state) => state.composer.canCancel}>
+    <div className="aui-simple-composer-action flex items-center justify-end">
+      <ComposerPrimitive.Cancel asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7 rounded-full"
+          aria-label="Stop generating or cancel sending"
+        >
+          <SquareIcon className="size-3.5 fill-current" />
+        </Button>
+      </ComposerPrimitive.Cancel>
+    </div>
+  </AuiIf>
+);
 
 const ComposerAction: FC = () => {
   // The stop control only cancels the send while no run it could stop is going.

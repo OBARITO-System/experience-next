@@ -64,7 +64,10 @@ import {
   currentTaskDraftScope,
   draftOwnerFromUser,
 } from "@/lib/task-draft-owner";
-import { executeTaskDraftService } from "@/lib/task-draft-service";
+import {
+  executeTaskDraftService,
+  reconcileTaskDraftService,
+} from "@/lib/task-draft-service";
 import { processConversationDraftInput } from "@/lib/task-draft";
 import {
   useEffect,
@@ -213,7 +216,20 @@ const obaritoAdapter: ChatModelAdapter = {
       );
       if (draftResult.handled && draftResult.draft) {
         let response = draftResult.message;
-        if (draftResult.execute) {
+        if (draftResult.reconcile) {
+          const reconciled = await reconcileTaskDraftService(
+            draftResult.draft,
+            { signal: abortSignal },
+          );
+          if (reconciled.state === "completed") {
+            response = `The authorized service returned receipt \`${reconciled.execution?.receiptId}\`.`;
+          } else if (reconciled.state === "failed") {
+            response = `The service reported a failed operation. ${reconciled.execution?.error ?? "No completed receipt was returned."}`;
+          } else {
+            response =
+              "The authoritative service still reports this request as pending. The same idempotency key is retained.";
+          }
+        } else if (draftResult.execute) {
           const settled = await executeTaskDraftService(draftResult.draft, {
             signal: abortSignal,
           });
@@ -237,7 +253,8 @@ const obaritoAdapter: ChatModelAdapter = {
         (error.message.includes("draft") ||
           error.message.includes("credential") ||
           error.message.includes("confirmation") ||
-          error.message.includes("stale"))
+          error.message.includes("stale") ||
+          error.message.includes("authorized account scope"))
       ) {
         yield {
           content: [
@@ -3055,10 +3072,7 @@ export const Assistant = () => {
 
   const loadAccount = async () => {
     const response = await fetch(apiUrl("/api/chat"));
-    if (!response.ok) {
-      configureTaskDraftOwner(draftOwnerFromUser(undefined));
-      return;
-    }
+    if (!response.ok) return;
     const body = (await response.json()) as {
       user?: { name?: unknown; obaritoKind?: unknown } | null;
     };
@@ -3084,23 +3098,30 @@ export const Assistant = () => {
 
   useEffect(() => {
     let active = true;
-    configureTaskDraftOwner(draftOwnerFromUser(undefined));
-    void fetch(apiUrl("/api/chat")).then(async (response) => {
-      if (!response.ok || !active) return;
-      const body = (await response.json()) as {
-        user?: { name?: unknown; obaritoKind?: unknown } | null;
-      };
-      if (!active) return;
-      configureTaskDraftOwner(draftOwnerFromUser(body.user));
-      setConversationScope(conversationIdentityScope(body.user));
-      if (body.user && typeof body.user.name === "string") {
-        setAccountName(
-          body.user.obaritoKind === "guest"
-            ? `${body.user.name} · Guest`
-            : body.user.name,
-        );
-      }
-    });
+    void fetch(apiUrl("/api/chat"))
+      .then(async (response) => {
+        if (!active) return;
+        if (!response.ok) {
+          setAccountName("Account scope unavailable");
+          return;
+        }
+        const body = (await response.json()) as {
+          user?: { name?: unknown; obaritoKind?: unknown } | null;
+        };
+        if (!active) return;
+        configureTaskDraftOwner(draftOwnerFromUser(body.user));
+        setConversationScope(conversationIdentityScope(body.user));
+        if (body.user && typeof body.user.name === "string") {
+          setAccountName(
+            body.user.obaritoKind === "guest"
+              ? `${body.user.name} · Guest`
+              : body.user.name,
+          );
+        }
+      })
+      .catch(() => {
+        if (active) setAccountName("Account scope unavailable");
+      });
     return () => {
       active = false;
     };

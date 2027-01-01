@@ -210,12 +210,21 @@ test("pause, resume, cancellation, undo, and completed-record changes preserve r
   const completed = settleTaskDraftExecution(executing, "execution-1", {
     status: "completed",
     receiptId: "receipt-1",
+    version: '"1"',
   });
   assert.throws(() => cancelTaskDraft(completed), /completed records/i);
   const amendment = createCompletedRecordChange(completed, "amend");
   assert.notEqual(amendment.id, completed.id);
   assert.equal(amendment.parentExecutionId, "execution-1");
   assert.equal(amendment.completionAction, "amend");
+  const noVersion = {
+    ...completed,
+    execution: { ...completed.execution, version: undefined },
+  };
+  assert.throws(
+    () => createCompletedRecordChange(noVersion, "cancel"),
+    /authoritative ETag/i,
+  );
 });
 
 test("scoped persistence rejects private paths, secrets, cross-account records, and malformed data", async () => {
@@ -470,6 +479,7 @@ test("completed conversational mutations remain immutable child requests", async
   const completed = settleTaskDraftExecution(executing, executing.execution.id, {
     status: "completed",
     receiptId: "receipt-child-1",
+    version: '"7"',
   });
   saveTaskDraft(completed, storage);
 
@@ -482,7 +492,137 @@ test("completed conversational mutations remain immutable child requests", async
   );
   assert.equal(result.handled, true);
   assert.equal(result.draft.parentExecutionId, executing.execution.id);
+  assert.equal(result.draft.parentExecutionVersion, '"7"');
   assert.equal(result.draft.completionAction, "amend");
   assert.notEqual(result.draft.id, completed.id);
+});
+
+test("an active draft does not consume unrelated chat or public search intent", async () => {
+  const {
+    createTaskDraft,
+    processConversationDraftInput,
+    saveTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  saveTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "register-business",
+      values: {
+        businessName: "Rahman Electrical",
+      },
+    }),
+    storage,
+  );
+
+  assert.equal(
+    processConversationDraftInput(
+      "Find public electrical services in Laksam",
+      owner,
+      "search-message",
+      {},
+      storage,
+    ).handled,
+    false,
+  );
+  assert.equal(
+    processConversationDraftInput(
+      "What is the weather today?",
+      owner,
+      "general-message",
+      {},
+      storage,
+    ).handled,
+    false,
+  );
+  assert.equal(
+    processConversationDraftInput(
+      "The service area is Laksam.",
+      owner,
+      "field-message",
+      {},
+      storage,
+    ).handled,
+    true,
+  );
+});
+
+test("persisted history restores exact confirmation and rejects unsafe snapshots", async () => {
+  const {
+    activeTaskDraft,
+    beginTaskDraftExecution,
+    confirmTaskDraft,
+    createTaskDraft,
+    readTaskDraft,
+    saveTaskDraft,
+    undoTaskDraft,
+    updateTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "register-business",
+      values: {
+        businessName: "Rahman Electrical",
+        contactName: "Rahman",
+        serviceType: "Electrical services",
+        serviceArea: "Laksam",
+      },
+    }),
+  );
+  const changed = updateTaskDraft(confirmed, {
+    serviceArea: "Cumilla",
+  });
+  saveTaskDraft(changed, storage);
+  const recovered = activeTaskDraft(owner, undefined, {}, storage);
+  assert.equal(recovered.history.at(-1).snapshot.confirmation.id, confirmed.confirmation.id);
+  const undone = undoTaskDraft(recovered);
+  assert.equal(undone.state, "ready");
+  assert.equal(undone.confirmation, undefined);
+  const reconfirmed = confirmTaskDraft(undone);
+  const executing = beginTaskDraftExecution(
+    reconfirmed,
+    reconfirmed.confirmation.id,
+  );
+  assert.equal(executing.state, "executing");
+
+  const unsafeHistory = {
+    ...changed,
+    history: [
+      {
+        revision: 0,
+        reason: "unsafe",
+        snapshot: {
+          values: { notes: "C:\\Users\\work\\private.txt" },
+          state: "clarification",
+          missing: ["contactName"],
+          uncertain: [],
+        },
+      },
+    ],
+  };
+  assert.equal(readTaskDraft(unsafeHistory), undefined);
+  assert.equal(
+    readTaskDraft({
+      ...changed,
+      inputs: [
+        {
+          messageId: "message-1",
+          text: "Business notes",
+          values: { notes: "\\\\server\\private\\request.txt" },
+        },
+      ],
+    }),
+    undefined,
+  );
+
+  const malformedChild = {
+    ...changed,
+    completionAction: "cancel",
+    parentExecutionId: undefined,
+    parentExecutionVersion: undefined,
+  };
+  assert.equal(readTaskDraft(malformedChild), undefined);
 });
 

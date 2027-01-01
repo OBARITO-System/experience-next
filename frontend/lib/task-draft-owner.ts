@@ -1,4 +1,4 @@
-import { conversationIdentityScope } from "./conversation-engine.ts";
+import { conversationIdentityScope } from "./conversation-scope.ts";
 import {
   taskDraftOwnerKey,
   type DraftOwner,
@@ -13,6 +13,7 @@ const validScopeId = (value: unknown): value is string =>
 let configuredOwner: DraftOwner | undefined;
 let configuredScope: TaskDraftScope = {};
 let ephemeralGuestId: string | undefined;
+let identityResolved = false;
 
 const newGuestId = () => {
   if (!globalThis.crypto?.randomUUID) {
@@ -46,6 +47,7 @@ export const draftOwnerFromUser = (user: unknown): DraftOwner => {
 
 export const configureTaskDraftOwner = (owner: DraftOwner) => {
   configuredOwner = owner;
+  identityResolved = true;
   configuredScope = {};
   if (typeof window !== "undefined") {
     try {
@@ -80,8 +82,17 @@ export const configureTaskDraftOwner = (owner: DraftOwner) => {
   }
 };
 
-export const currentTaskDraftOwner = () =>
-  configuredOwner ?? browserGuestDraftOwner();
+export const taskDraftOwnerReady = () =>
+  identityResolved && configuredOwner !== undefined;
+
+export const currentTaskDraftOwner = () => {
+  if (!identityResolved || !configuredOwner) {
+    throw new Error(
+      "The authorized account scope is still resolving. No draft was read or changed.",
+    );
+  }
+  return configuredOwner;
+};
 
 export const configureTaskDraftScope = (scope: TaskDraftScope) => {
   configuredScope = scope;
