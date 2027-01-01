@@ -28,6 +28,13 @@ export const validateKnowledgePath = (path: readonly string[]) =>
   path.length > 0 &&
   path.every((part) => /^[A-Za-z0-9._:-]{1,128}$/.test(part));
 
+const isPrivateKnowledgeFileIntake = (path: readonly string[]) =>
+  path.length === 4 &&
+  path[0] === "v1" &&
+  path[1] === "knowledge" &&
+  path[2] === "intake" &&
+  path[3] === "files";
+
 export const publicKnowledgeSearchUrl = (
   query: string,
   language: string,
@@ -110,8 +117,19 @@ export const proxyKnowledgeResource = async (
     origin: new URL(experienceUrl).origin,
   });
   if (session) headers.set("cookie", `${SESSION_COOKIE}=${session}`);
+  let body: BodyInit | undefined;
   if (request.method !== "GET") {
-    headers.set("content-type", JSON_TYPE);
+    if (isPrivateKnowledgeFileIntake(path)) {
+      const contentType = request.headers.get("content-type") ?? "";
+      if (!/^multipart\/form-data;\s*boundary=/i.test(contentType)) {
+        throw new Error("Knowledge file intake requires multipart form data.");
+      }
+      headers.set("content-type", contentType);
+      body = await request.arrayBuffer();
+    } else {
+      headers.set("content-type", JSON_TYPE);
+      body = await request.text();
+    }
     request.headers.forEach((value, name) => {
       if (name === "idempotency-key" || name === "if-match") {
         headers.set(name, value);
@@ -121,7 +139,7 @@ export const proxyKnowledgeResource = async (
   return fetcher(upstreamUrl, {
     method: request.method,
     headers,
-    body: request.method === "GET" ? undefined : await request.text(),
+    body,
     redirect: "error",
     signal: request.signal,
   });

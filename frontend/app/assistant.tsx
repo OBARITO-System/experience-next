@@ -40,6 +40,7 @@ import {
   readPublicKnowledgeSearch,
   requestPublicKnowledgeAnswer,
   requestPublicKnowledgeComparison,
+  requestPrivateKnowledgeFileContribution,
   requestContributionCorrection,
   requestContributionWithdrawal,
   sanitizePublicStructuredData,
@@ -996,6 +997,7 @@ const LivingServicesPanel: FC<{
   const [comparison, setComparison] = useState<PublicKnowledgeComparison>();
   const [contributionTitle, setContributionTitle] = useState("");
   const [contributionText, setContributionText] = useState("");
+  const [contributionFile, setContributionFile] = useState<File>();
   const [publicationConsent, setPublicationConsent] = useState(false);
   const [submission, setSubmission] = useState("");
   const [contributionProposal, setContributionProposal] = useState<
@@ -1163,9 +1165,60 @@ const LivingServicesPanel: FC<{
     }
   };
 
+  const uploadPrivateContributionFile = async (
+    proposal: PreparedKnowledgeContribution,
+    title: string,
+    file: File,
+  ) => {
+    try {
+      const response = await requestPrivateKnowledgeFileContribution(
+        {
+          entityId: proposal.entityId,
+          language: navigator.language?.slice(0, 35) || "en",
+          predicate: `${title} - private file evidence`.slice(0, 500),
+          file,
+        },
+        crypto.randomUUID(),
+        proposal.ifMatch,
+      );
+      const body = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        setSubmission(
+          `Text proposal prepared, but private file evidence was not accepted: ${
+            typeof body?.code === "string"
+              ? body.code
+              : `request failed (${response.status})`
+          }.`,
+        );
+        return;
+      }
+      setContributionFile(undefined);
+      setSubmission(
+        "Text proposal and private file evidence are prepared for review. Publication consent has not been granted.",
+      );
+    } catch {
+      setSubmission(
+        "Text proposal prepared, but private file evidence is unavailable.",
+      );
+    }
+  };
+
   const prepareContribution = async () => {
     if (!contributionTitle.trim() || !contributionText.trim()) {
       setSubmission("Title and information are required.");
+      return;
+    }
+    if (
+      contributionFile &&
+      (contributionFile.size <= 0 ||
+        contributionFile.size > 10 * 1024 * 1024 ||
+        contributionFile.type
+          .toLocaleLowerCase("en-US")
+          .startsWith("audio/"))
+    ) {
+      setSubmission(
+        "Private file evidence must be a non-audio file no larger than 10 MB.",
+      );
       return;
     }
     setLoading(true);
@@ -1217,9 +1270,17 @@ const LivingServicesPanel: FC<{
         );
       } else {
         setContributionProposal({ ...proposal, title, text });
-        setSubmission(
-          "Proposal prepared for review. Publication consent has not been granted.",
-        );
+        if (contributionFile) {
+          await uploadPrivateContributionFile(
+            proposal,
+            title,
+            contributionFile,
+          );
+        } else {
+          setSubmission(
+            "Proposal prepared for review. Publication consent has not been granted.",
+          );
+        }
       }
     } catch {
       setSubmission("Contribution proposal is unavailable.");
@@ -1632,6 +1693,23 @@ const LivingServicesPanel: FC<{
                     className="min-h-32 resize-y rounded-xl border border-[#d9adb9] px-3 py-2.5"
                     placeholder="Information to submit"
                   />
+                  <label className="grid gap-1 text-sm text-[#71545e]">
+                    <span>Optional private file evidence (up to 10 MB)</span>
+                    <input
+                      type="file"
+                      className="rounded-xl border border-[#d9adb9] px-3 py-2.5 text-sm"
+                      aria-label="Optional private contribution file"
+                      onChange={(event) =>
+                        setContributionFile(event.target.files?.[0])
+                      }
+                    />
+                  </label>
+                  {contributionFile && (
+                    <p className="text-xs text-[#8d6874]">
+                      {contributionFile.name} will create a separate private
+                      source. Files are never published by this action.
+                    </p>
+                  )}
                   <p className="text-sm text-[#71545e]">
                     Publication is a separate confirmation action after this
                     proposal has been reviewed.
@@ -1681,6 +1759,24 @@ const LivingServicesPanel: FC<{
                       >
                         Grant publication consent
                       </button>
+                      {contributionFile && (
+                        <button
+                          type="button"
+                          className="rounded-xl border border-[#ead8dd] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={loading}
+                          onClick={async () => {
+                            setLoading(true);
+                            await uploadPrivateContributionFile(
+                              contributionProposal,
+                              contributionProposal.title,
+                              contributionFile,
+                            );
+                            setLoading(false);
+                          }}
+                        >
+                          Retry private file evidence
+                        </button>
+                      )}
                     </section>
                   )}
                   {submission && (

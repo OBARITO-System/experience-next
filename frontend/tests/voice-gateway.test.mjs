@@ -457,6 +457,60 @@ test("production Knowledge proxy preserves anonymous and guest search", async ()
   assert.equal(headers.get("authorization"), null);
 });
 
+test("private Knowledge file intake preserves multipart boundaries and bytes", async () => {
+  const { proxyKnowledgeResource } =
+    await import("../lib/knowledge-gateway.ts");
+  const boundary = "obarito-file-boundary";
+  const payload = Buffer.from(
+    `--${boundary}\r\n` +
+      'Content-Disposition: form-data; name="metadata"\r\n\r\n' +
+      '{"entityId":"entity-1"}\r\n' +
+      `--${boundary}\r\n` +
+      'Content-Disposition: form-data; name="file"; filename="evidence.txt"\r\n' +
+      "Content-Type: text/plain\r\n\r\n" +
+      "private file bytes\r\n" +
+      `--${boundary}--\r\n`,
+  );
+  const calls = [];
+  const fetcher = async (input, init) => {
+    calls.push({ input: String(input), init });
+    return Response.json({ state: "pending" }, { status: 201 });
+  };
+  await proxyKnowledgeResource(
+    new Request(
+      "https://frontend.example/api/knowledge/v1/knowledge/intake/files",
+      {
+        method: "POST",
+        headers: {
+          "content-type": `multipart/form-data; boundary=${boundary}`,
+          "idempotency-key": "private-file-key-0001",
+          "if-match": '"1"',
+        },
+        body: payload,
+      },
+    ),
+    {
+      path: ["v1", "knowledge", "intake", "files"],
+      session: "fixture-session-token-1234567890abcdef",
+      experienceUrl: "http://experience:3080",
+      fetcher,
+    },
+  );
+
+  assert.equal(
+    calls[0].input,
+    "http://experience:3080/api/obarito/knowledge/intake/files",
+  );
+  const forwarded = new Headers(calls[0].init.headers);
+  assert.equal(
+    forwarded.get("content-type"),
+    `multipart/form-data; boundary=${boundary}`,
+  );
+  assert.equal(forwarded.get("idempotency-key"), "private-file-key-0001");
+  assert.equal(forwarded.get("if-match"), '"1"');
+  assert.deepEqual(Buffer.from(calls[0].init.body), payload);
+});
+
 test("private Knowledge paths retain strict route validation", async () => {
   const { resolveKnowledgeSession, validateKnowledgePath } =
     await import("../lib/knowledge-gateway.ts");

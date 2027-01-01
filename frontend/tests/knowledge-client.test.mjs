@@ -245,6 +245,58 @@ test("conversational contribution actions prepare privately before explicit cons
   });
 });
 
+test("private file evidence uses multipart intake and cannot authorize publication", async () => {
+  const { requestPrivateKnowledgeFileContribution } =
+    await import("../lib/knowledge-client.ts");
+  const file = new File(["private evidence"], "evidence.txt", {
+    type: "text/plain",
+  });
+  const calls = [];
+  const fetcher = async (path, init) => {
+    calls.push({ path, init });
+    return Response.json({ state: "pending" }, { status: 201 });
+  };
+
+  await requestPrivateKnowledgeFileContribution(
+    {
+      entityId: "entity-1",
+      language: "en",
+      predicate: "Supporting file",
+      file,
+    },
+    "private-file-key-0001",
+    '"1"',
+    fetcher,
+  );
+
+  assert.equal(calls[0].path, "/api/knowledge/v1/knowledge/intake/files");
+  assert.equal(calls[0].init.headers["content-type"], undefined);
+  assert.equal(calls[0].init.headers["idempotency-key"], "private-file-key-0001");
+  assert.equal(calls[0].init.headers["if-match"], '"1"');
+  assert.ok(calls[0].init.body instanceof FormData);
+  const metadata = JSON.parse(calls[0].init.body.get("metadata"));
+  assert.equal(metadata.entityId, "entity-1");
+  assert.equal(metadata.rights.publicAuthorized, false);
+  assert.equal(metadata.rights.redistribute, false);
+  const uploaded = calls[0].init.body.get("file");
+  assert.equal(await uploaded.text(), "private evidence");
+  assert.throws(
+    () =>
+      requestPrivateKnowledgeFileContribution(
+        {
+          entityId: "entity-1",
+          language: "en",
+          predicate: "Audio",
+          file: new File(["raw"], "voice.wav", { type: "audio/wav" }),
+        },
+        "private-audio-key-0001",
+        '"1"',
+        fetcher,
+      ),
+    /invalid/,
+  );
+});
+
 test("public structured disclosure removes private coordinates and credentials", async () => {
   const { sanitizePublicStructuredData } =
     await import("../lib/knowledge-client.ts");

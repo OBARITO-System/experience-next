@@ -447,6 +447,62 @@ export const requestKnowledgeContributionPreparation = (
     }),
   });
 
+export type PrivateKnowledgeFileContribution = {
+  entityId: string;
+  language: string;
+  predicate: string;
+  file: File;
+};
+
+export const requestPrivateKnowledgeFileContribution = (
+  input: PrivateKnowledgeFileContribution,
+  idempotencyKey: string,
+  ifMatch: string,
+  fetcher: Fetcher = fetch,
+) => {
+  const entityId = identity(input.entityId);
+  const language = text(input.language)?.trim();
+  const predicate = text(input.predicate)?.trim();
+  if (
+    !entityId ||
+    !language ||
+    language.length > 35 ||
+    !predicate ||
+    predicate.length > 500 ||
+    input.file.size <= 0 ||
+    input.file.size > 10 * 1024 * 1024 ||
+    input.file.type.toLocaleLowerCase("en-US").startsWith("audio/")
+  ) {
+    throw new Error("The private file contribution is invalid.");
+  }
+  const form = new FormData();
+  form.append(
+    "metadata",
+    JSON.stringify({
+      entityId,
+      language,
+      predicate,
+      attribution: "Contributed through OBARITO",
+      rights: {
+        retrieve: true,
+        redistribute: false,
+        commercialize: false,
+        train: false,
+        publicAuthorized: false,
+      },
+    }),
+  );
+  form.append("file", input.file, input.file.name);
+  return fetcher("/api/knowledge/v1/knowledge/intake/files", {
+    method: "POST",
+    headers: {
+      "idempotency-key": idempotencyKey,
+      "if-match": ifMatch,
+    },
+    body: form,
+  });
+};
+
 export const requestKnowledgeContributionConsent = (
   contribution: PreparedKnowledgeContribution,
   idempotencyKey: string,
