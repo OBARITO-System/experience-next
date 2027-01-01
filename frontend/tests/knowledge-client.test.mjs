@@ -150,6 +150,101 @@ test("public citation URLs and contribution consent actions fail closed", async 
   );
 });
 
+test("conversational contribution actions prepare privately before explicit consent", async () => {
+  const {
+    readKnowledgeContributionPreparation,
+    requestKnowledgeContributionConsent,
+    requestKnowledgeContributionPreparation,
+  } = await import("../lib/knowledge-client.ts");
+  const metadata = {
+    proposalId: "proposal-clinic-hours",
+    kind: "service",
+    label: "Rahman Electric",
+    aliases: [],
+    language: "bn",
+    predicate: "Conversational contribution",
+    value: "পানির মোটর ও বাসার ওয়্যারিং মেরামত করে।",
+    rights: {
+      retrieve: true,
+      redistribute: false,
+      commercialize: false,
+      train: false,
+      publicAuthorized: false,
+    },
+  };
+  const action = readKnowledgeContributionPreparation(metadata);
+  assert.deepEqual(action, metadata);
+  assert.equal(
+    readKnowledgeContributionPreparation({
+      ...metadata,
+      rights: { ...metadata.rights, publicAuthorized: true },
+    }),
+    undefined,
+  );
+
+  const calls = [];
+  const fetcher = async (path, init) => {
+    calls.push({ path, init });
+    return Response.json(
+      calls.length === 1
+        ? {
+            state: "proposed",
+            contribution: {
+              id: "contribution-1",
+              entityId: "entity-1",
+              revisionId: "revision-1",
+              state: "pending",
+            },
+            consent: {
+              state: "not_granted",
+              requiredForPublic: true,
+            },
+            nextAction: {
+              type: "grant_consent",
+              revisionId: "revision-1",
+              ifMatch: '"1"',
+            },
+          }
+        : { state: "granted" },
+      { status: calls.length === 1 ? 201 : 200 },
+    );
+  };
+
+  const preparation = await requestKnowledgeContributionPreparation(
+    action,
+    "prepare-key",
+    fetcher,
+  );
+  const preparedBody = await preparation.json();
+  const { readPreparedKnowledgeContribution } =
+    await import("../lib/knowledge-client.ts");
+  const prepared = readPreparedKnowledgeContribution(preparedBody);
+  assert.ok(prepared);
+  await requestKnowledgeContributionConsent(
+    prepared,
+    "consent-key",
+    fetcher,
+  );
+
+  assert.equal(
+    calls[0].path,
+    "/api/knowledge/v1/knowledge/contributions/prepare",
+  );
+  assert.equal(calls[0].init.headers["idempotency-key"], "prepare-key");
+  assert.equal(
+    JSON.parse(calls[0].init.body).rights.publicAuthorized,
+    false,
+  );
+  assert.equal(
+    calls[1].path,
+    "/api/knowledge/v1/knowledge/contributions/contribution-1/consent",
+  );
+  assert.equal(calls[1].init.headers["if-match"], '"1"');
+  assert.deepEqual(JSON.parse(calls[1].init.body), {
+    publicRetrieval: true,
+  });
+});
+
 test("public structured disclosure removes private coordinates and credentials", async () => {
   const { sanitizePublicStructuredData } =
     await import("../lib/knowledge-client.ts");

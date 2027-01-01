@@ -1,6 +1,12 @@
 import { createElement, useState, type FC, type ReactNode } from "react";
 import { isObaritoResult, type ObaritoResult } from "./obarito-result.ts";
 import {
+  readKnowledgeContributionPreparation,
+  readPreparedKnowledgeContribution,
+  requestKnowledgeContributionConsent,
+  requestKnowledgeContributionPreparation,
+} from "./knowledge-client.ts";
+import {
   readPersonalAction,
   requestPersonalAction,
 } from "./personal-actions.ts";
@@ -27,19 +33,75 @@ const ActionDescriptor: FC<{
   action: NonNullable<ObaritoResult["actions"]>[number];
   result: ObaritoResult;
 }> = ({ action, result }) => {
-  const proposal = action.pendingApproval
+  const personalProposal = action.pendingApproval
     ? readPersonalAction(action.metadata)
     : undefined;
+  const contributionProposal =
+    action.capability === "knowledge.contribution.prepare" &&
+    action.pendingApproval
+      ? readKnowledgeContributionPreparation(action.metadata)
+      : undefined;
+  const storageKey = contributionProposal
+    ? `obarito:contribution-action:${contributionProposal.proposalId}`
+    : undefined;
+  const [storedContribution, setStoredContribution] = useState<{
+    stage: "idle" | "prepared" | "completed";
+    body?: unknown;
+  }>(() => {
+    if (storageKey && typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (raw) {
+          const stored = JSON.parse(raw) as {
+            stage?: unknown;
+            body?: unknown;
+          };
+          if (stored.stage === "prepared" || stored.stage === "completed") {
+            return {
+              stage: stored.stage,
+              ...(stored.body !== undefined ? { body: stored.body } : {}),
+            };
+          }
+        }
+      } catch {
+        window.localStorage.removeItem(storageKey);
+      }
+    }
+    return { stage: "idle" };
+  });
+  const preparedContribution =
+    storedContribution.stage === "prepared"
+      ? readPreparedKnowledgeContribution(storedContribution.body)
+      : undefined;
   const [submission, setSubmission] = useState<
     "idle" | "pending" | "completed" | "rejected"
-  >("idle");
+  >(
+    storedContribution.stage === "completed" &&
+      preparedContribution === undefined
+      ? "completed"
+      : "idle",
+  );
+  const [actionError, setActionError] = useState("");
+  const idempotencyKey = (operation: "prepare" | "consent") => {
+    if (storageKey && typeof window !== "undefined") {
+      const key = `${storageKey}:${operation}`;
+      const saved = window.localStorage.getItem(key);
+      if (saved) return saved;
+      const generated = crypto.randomUUID();
+      window.localStorage.setItem(key, generated);
+      return generated;
+    }
+    return crypto.randomUUID();
+  };
   const label = action.label ?? action.capability;
   const state =
     submission === "idle"
       ? actionState(result, action.pendingApproval, action.metadata?.state)
       : submission;
   const visibleState =
-    state === "pending"
+    preparedContribution
+      ? "Prepared; publication consent required"
+      : state === "pending"
       ? "Pending approval"
       : state === "completed"
         ? "Completed"
@@ -47,10 +109,63 @@ const ActionDescriptor: FC<{
           ? "Rejected"
           : "Unavailable";
   const confirm = async () => {
-    if (!proposal || submission !== "idle") return;
+    if (submission !== "idle") return;
+    setActionError("");
     setSubmission("pending");
     try {
-      const response = await requestPersonalAction(proposal);
+      let response: Response;
+      if (contributionProposal && !preparedContribution) {
+        response = await requestKnowledgeContributionPreparation(
+          contributionProposal,
+          idempotencyKey("prepare"),
+        );
+        const body: unknown = await response.json();
+        const prepared = response.ok
+          ? readPreparedKnowledgeContribution(body)
+          : undefined;
+        if (!prepared) {
+          setActionError(
+            typeof body === "object" &&
+              body !== null &&
+              "code" in body &&
+              typeof body.code === "string"
+              ? body.code
+              : "Contribution preparation failed.",
+          );
+          setSubmission("idle");
+          return;
+        }
+        const next = { stage: "prepared" as const, body };
+        setStoredContribution(next);
+        if (storageKey) {
+          window.localStorage.setItem(storageKey, JSON.stringify(next));
+        }
+        setSubmission("idle");
+        return;
+      }
+      if (contributionProposal && preparedContribution) {
+        response = await requestKnowledgeContributionConsent(
+          preparedContribution,
+          idempotencyKey("consent"),
+        );
+        if (!response.ok) {
+          setActionError("Publication consent failed.");
+          setSubmission("idle");
+          return;
+        }
+        const next = { stage: "completed" as const };
+        setStoredContribution(next);
+        if (storageKey) {
+          window.localStorage.setItem(storageKey, JSON.stringify(next));
+        }
+        setSubmission("completed");
+        return;
+      }
+      if (!personalProposal) {
+        setSubmission("rejected");
+        return;
+      }
+      response = await requestPersonalAction(personalProposal);
       if (!response.ok) {
         setSubmission("rejected");
         return;
@@ -67,7 +182,12 @@ const ActionDescriptor: FC<{
       }
       setSubmission(body.status === "succeeded" ? "completed" : "pending");
     } catch {
-      setSubmission("rejected");
+      if (contributionProposal) {
+        setActionError("Contribution action is unavailable.");
+        setSubmission("idle");
+      } else {
+        setSubmission("rejected");
+      }
     }
   };
   return h(
@@ -77,10 +197,17 @@ const ActionDescriptor: FC<{
       "button",
       {
         type: "button",
-        disabled: !proposal || submission !== "idle",
-        "aria-disabled": !proposal || submission !== "idle",
-        "aria-label": proposal
-          ? `${label}: confirm action`
+        disabled:
+          (!personalProposal && !contributionProposal) ||
+          submission !== "idle",
+        "aria-disabled":
+          (!personalProposal && !contributionProposal) ||
+          submission !== "idle",
+        "aria-label":
+          personalProposal || contributionProposal
+            ? preparedContribution
+              ? `${label}: grant publication consent`
+              : `${label}: confirm action`
           : `${label} is unavailable`,
         onClick: () => void confirm(),
       },
@@ -98,11 +225,18 @@ const ActionDescriptor: FC<{
       "span",
       { className: "sr-only" },
       ` Version ${action.version}. ${
-        proposal
+        personalProposal || contributionProposal
           ? "Requires explicit user confirmation. The server owns execution."
           : "No verified action envelope is available."
       }`,
     ),
+    actionError
+      ? h(
+          "span",
+          { className: "text-destructive text-xs", role: "status" },
+          actionError,
+        )
+      : null,
   );
 };
 

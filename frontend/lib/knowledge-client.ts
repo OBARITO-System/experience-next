@@ -59,6 +59,23 @@ export type PreparedKnowledgeContribution = {
   ifMatch: string;
 };
 
+export type KnowledgeContributionPreparation = {
+  proposalId: string;
+  kind: "service";
+  label: string;
+  aliases: string[];
+  language: string;
+  predicate: string;
+  value: string;
+  rights: {
+    retrieve: boolean;
+    redistribute: boolean;
+    commercialize: boolean;
+    train: boolean;
+    publicAuthorized: boolean;
+  };
+};
+
 export type ContributorItem = {
   id: string;
   entityId?: string;
@@ -331,6 +348,122 @@ const readResults = (value: unknown) => {
     ? items
     : undefined;
 };
+
+export const readKnowledgeContributionPreparation = (
+  value: unknown,
+): KnowledgeContributionPreparation | undefined => {
+  if (!isRecord(value)) return;
+  const proposalId = identity(value.proposalId);
+  const label = text(value.label)?.trim();
+  const language = text(value.language)?.trim();
+  const predicate = text(value.predicate)?.trim();
+  const contributionValue = text(value.value);
+  const aliases = value.aliases;
+  const rights = value.rights;
+  if (
+    !proposalId ||
+    value.kind !== "service" ||
+    !label ||
+    label.length > 500 ||
+    !Array.isArray(aliases) ||
+    aliases.length > 20 ||
+    !aliases.every(
+      (alias) => typeof alias === "string" && alias.length <= 500,
+    ) ||
+    !language ||
+    language.length > 35 ||
+    !predicate ||
+    predicate.length > 500 ||
+    !contributionValue ||
+    contributionValue.length > 200_000 ||
+    !isRecord(rights)
+  ) {
+    return;
+  }
+  const retrieve = rights.retrieve;
+  const redistribute = rights.redistribute;
+  const commercialize = rights.commercialize;
+  const train = rights.train;
+  const publicAuthorized = rights.publicAuthorized;
+  if (
+    Object.keys(rights).some(
+      (key) =>
+        ![
+          "retrieve",
+          "redistribute",
+          "commercialize",
+          "train",
+          "publicAuthorized",
+        ].includes(key),
+    ) ||
+    typeof retrieve !== "boolean" ||
+    typeof redistribute !== "boolean" ||
+    typeof commercialize !== "boolean" ||
+    typeof train !== "boolean" ||
+    typeof publicAuthorized !== "boolean" ||
+    publicAuthorized !== false
+  ) {
+    return;
+  }
+  return {
+    proposalId,
+    kind: "service",
+    label,
+    aliases: aliases.map((alias) => String(alias)),
+    language,
+    predicate,
+    value: contributionValue,
+    rights: {
+      retrieve,
+      redistribute,
+      commercialize,
+      train,
+      publicAuthorized: false,
+    },
+  };
+};
+
+export const requestKnowledgeContributionPreparation = (
+  action: KnowledgeContributionPreparation,
+  idempotencyKey: string,
+  fetcher: Fetcher = fetch,
+) =>
+  fetcher("/api/knowledge/v1/knowledge/contributions/prepare", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+    },
+    body: JSON.stringify({
+      kind: action.kind,
+      label: action.label,
+      aliases: action.aliases,
+      language: action.language,
+      predicate: action.predicate,
+      value: action.value,
+      attribution: "Contributed through OBARITO conversation",
+      rights: action.rights,
+      query: action.label.slice(0, 500),
+    }),
+  });
+
+export const requestKnowledgeContributionConsent = (
+  contribution: PreparedKnowledgeContribution,
+  idempotencyKey: string,
+  fetcher: Fetcher = fetch,
+) =>
+  fetcher(
+    `/api/knowledge/v1/knowledge/contributions/${contribution.id}/consent`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": idempotencyKey,
+        "if-match": contribution.ifMatch,
+      },
+      body: JSON.stringify({ publicRetrieval: true }),
+    },
+  );
 
 export const readPublicKnowledgeSearch = (
   value: unknown,
