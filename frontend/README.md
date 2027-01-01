@@ -40,9 +40,17 @@ Experience-next forwards only the `obarito_session` cookie, then uses
 `livekit-client` for microphone, transcript, remote-audio, listening, speaking,
 mute, and stop state.
 
+The Knowledge services panel and `/search` page support reviewed structured
+business profiles, separate publication consent, exact-path correction and
+withdrawal, and a local SVG map for explicitly opted-in public locations.
+The map reads only the bounded Schema.org `geo` value returned for a reviewed
+profile; private and legacy coordinates remain filtered from displayed
+structured data.
+
 ## Key files
 
 - `app/assistant.tsx` - assistant runtime and existing-backend adapter
 - `components/assistant-ui/elements/thread.aui` - conversational thread UI
 - `lib/livekit-voice-adapter.ts` - LiveKit voice transport and audio lifecycle
+- `components/public-knowledge-map.tsx` - privacy-bounded public result map
 - `.env.example` - backend endpoint configuration

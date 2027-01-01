@@ -51,6 +51,7 @@ import {
   type PublicKnowledgeResult,
 } from "@/lib/knowledge-client";
 import { publicKnowledgeSearchUrl } from "@/lib/knowledge-gateway";
+import { PublicKnowledgeMap } from "@/components/public-knowledge-map";
 import { LiveKitVoiceAdapter } from "@/lib/livekit-voice-adapter";
 import { requestLiveKitCredentials } from "@/lib/voice-credentials";
 import {
@@ -997,6 +998,15 @@ const LivingServicesPanel: FC<{
   const [comparison, setComparison] = useState<PublicKnowledgeComparison>();
   const [contributionTitle, setContributionTitle] = useState("");
   const [contributionText, setContributionText] = useState("");
+  const [contributionKind, setContributionKind] = useState<
+    "service" | "business"
+  >("service");
+  const [contributionServiceType, setContributionServiceType] = useState("");
+  const [contributionArea, setContributionArea] = useState("");
+  const [contributionMapEnabled, setContributionMapEnabled] = useState(false);
+  const [contributionLatitude, setContributionLatitude] = useState("");
+  const [contributionLongitude, setContributionLongitude] = useState("");
+  const [contributionMapRadius, setContributionMapRadius] = useState("500");
   const [contributionFile, setContributionFile] = useState<File>();
   const [publicationConsent, setPublicationConsent] = useState(false);
   const [submission, setSubmission] = useState("");
@@ -1221,6 +1231,37 @@ const LivingServicesPanel: FC<{
       );
       return;
     }
+    if (
+      contributionKind === "business" &&
+      !contributionServiceType.trim()
+    ) {
+      setSubmission("A business service type is required.");
+      return;
+    }
+    const latitude = Number(contributionLatitude);
+    const longitude = Number(contributionLongitude);
+    const radiusMeters = Number(contributionMapRadius);
+    if (
+      contributionMapEnabled &&
+      (
+        !contributionLatitude.trim() ||
+        !contributionLongitude.trim() ||
+        !Number.isFinite(latitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        !Number.isFinite(longitude) ||
+        longitude < -180 ||
+        longitude > 180 ||
+        !Number.isInteger(radiusMeters) ||
+        radiusMeters < 100 ||
+        radiusMeters > 10_000
+      )
+    ) {
+      setSubmission(
+        "A valid public latitude, longitude and 100–10,000 metre radius are required.",
+      );
+      return;
+    }
     setLoading(true);
     setError("");
     setContributionProposal(undefined);
@@ -1228,6 +1269,24 @@ const LivingServicesPanel: FC<{
     setPublicationConsent(false);
     const title = contributionTitle.trim();
     const text = contributionText.trim();
+    const value =
+      contributionKind === "business"
+        ? {
+            schemaType: "LocalBusiness" as const,
+            name: title,
+            alternateNames: [],
+            description: text,
+            serviceType: contributionServiceType.trim(),
+            areaServed: contributionArea
+              .split(",")
+              .map((item) => item.trim())
+              .filter(Boolean)
+              .slice(0, 20),
+            ...(contributionMapEnabled
+              ? { mapLocation: { latitude, longitude, radiusMeters } }
+              : {}),
+          }
+        : text;
     try {
       const response = await fetch(
         apiUrl("/api/knowledge/v1/knowledge/contributions/prepare"),
@@ -1238,12 +1297,13 @@ const LivingServicesPanel: FC<{
             "idempotency-key": crypto.randomUUID(),
           },
           body: JSON.stringify({
-            kind: "service",
+            kind: contributionKind,
             label: title,
             aliases: [],
             language: navigator.language?.slice(0, 35) || "en",
-            predicate: title,
-            value: text,
+            predicate:
+              contributionKind === "business" ? "Business profile" : title,
+            value,
             attribution: "Contributed through OBARITO",
             rights: {
               retrieve: true,
@@ -1359,8 +1419,8 @@ const LivingServicesPanel: FC<{
 
   const openCorrectionPreview = (item: ContributorItem) => {
     setCorrectionItem(item);
-    setCorrectionTitle(item.title);
-    setCorrectionText(item.title);
+    setCorrectionTitle(item.structuredProfile?.name ?? item.title);
+    setCorrectionText(item.structuredProfile?.description ?? item.title);
     setCorrectionReason("");
     setCorrectionPreview(false);
   };
@@ -1399,7 +1459,13 @@ const LivingServicesPanel: FC<{
         [
           {
             predicate: correctionTitle.trim().slice(0, 200),
-            value: correctionText.trim().slice(0, 4096),
+            value: correctionItem.structuredProfile
+              ? {
+                  ...correctionItem.structuredProfile,
+                  name: correctionTitle.trim().slice(0, 500),
+                  description: correctionText.trim().slice(0, 4096),
+                }
+              : correctionText.trim().slice(0, 4096),
             sourceIds: correctionItem.sourceIds,
           },
         ],
@@ -1586,39 +1652,42 @@ const LivingServicesPanel: FC<{
                         No public knowledge matches were returned.
                       </p>
                     ) : (
-                      searchResults.map((item) => (
-                        <KnowledgeResultCard
-                          key={`${item.publicationId}:${item.selection.revisionId}`}
-                          item={item}
-                          compareSelected={comparisonEntityIds.includes(
-                            item.selection.entityId,
-                          )}
-                          primarySelected={
-                            comparisonPrimaryId === item.selection.entityId
-                          }
-                          onCompareChange={(selected) => {
-                            const entityId = item.selection.entityId;
-                            setComparisonEntityIds((current) => {
-                              if (selected) {
-                                setComparisonPrimaryId(
-                                  (primary) => primary ?? entityId,
+                      <>
+                        <PublicKnowledgeMap items={searchResults} />
+                        {searchResults.map((item) => (
+                          <KnowledgeResultCard
+                            key={`${item.publicationId}:${item.selection.revisionId}`}
+                            item={item}
+                            compareSelected={comparisonEntityIds.includes(
+                              item.selection.entityId,
+                            )}
+                            primarySelected={
+                              comparisonPrimaryId === item.selection.entityId
+                            }
+                            onCompareChange={(selected) => {
+                              const entityId = item.selection.entityId;
+                              setComparisonEntityIds((current) => {
+                                if (selected) {
+                                  setComparisonPrimaryId(
+                                    (primary) => primary ?? entityId,
+                                  );
+                                  return current.includes(entityId) ||
+                                    current.length >= 10
+                                    ? current
+                                    : [...current, entityId];
+                                }
+                                setComparisonPrimaryId((primary) =>
+                                  primary === entityId ? undefined : primary,
                                 );
-                                return current.includes(entityId) ||
-                                  current.length >= 10
-                                  ? current
-                                  : [...current, entityId];
-                              }
-                              setComparisonPrimaryId((primary) =>
-                                primary === entityId ? undefined : primary,
-                              );
-                              return current.filter((id) => id !== entityId);
-                            });
-                          }}
-                          onPrimary={() =>
-                            setComparisonPrimaryId(item.selection.entityId)
-                          }
-                        />
-                      ))
+                                return current.filter((id) => id !== entityId);
+                              });
+                            }}
+                            onPrimary={() =>
+                              setComparisonPrimaryId(item.selection.entityId)
+                            }
+                          />
+                        ))}
+                      </>
                     )}
                     {searchResults.length > 0 && (
                       <button
@@ -1677,6 +1746,23 @@ const LivingServicesPanel: FC<{
                   </p>
                 )}
                 <div className="mt-3 grid gap-3">
+                  <label className="grid gap-1 text-sm text-[#71545e]">
+                    <span>Contribution type</span>
+                    <select
+                      className="rounded-xl border border-[#d9adb9] bg-white px-3 py-2.5 text-[#3d1824]"
+                      value={contributionKind}
+                      onChange={(event) =>
+                        setContributionKind(
+                          event.target.value === "business"
+                            ? "business"
+                            : "service",
+                        )
+                      }
+                    >
+                      <option value="service">Service information</option>
+                      <option value="business">Business profile</option>
+                    </select>
+                  </label>
                   <input
                     value={contributionTitle}
                     onChange={(event) =>
@@ -1693,6 +1779,83 @@ const LivingServicesPanel: FC<{
                     className="min-h-32 resize-y rounded-xl border border-[#d9adb9] px-3 py-2.5"
                     placeholder="Information to submit"
                   />
+                  {contributionKind === "business" && (
+                    <fieldset className="grid gap-3 rounded-xl border border-[#ead8dd] p-3">
+                      <legend className="px-1 text-sm font-medium">
+                        Structured business details
+                      </legend>
+                      <input
+                        value={contributionServiceType}
+                        onChange={(event) =>
+                          setContributionServiceType(event.target.value)
+                        }
+                        className="rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                        placeholder="Service type"
+                      />
+                      <input
+                        value={contributionArea}
+                        onChange={(event) =>
+                          setContributionArea(event.target.value)
+                        }
+                        className="rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                        placeholder="Areas served, separated by commas"
+                      />
+                      <label className="flex items-start gap-2 text-sm text-[#71545e]">
+                        <input
+                          type="checkbox"
+                          checked={contributionMapEnabled}
+                          onChange={(event) =>
+                            setContributionMapEnabled(event.target.checked)
+                          }
+                        />
+                        Include an explicitly public map location after review
+                        and publication consent.
+                      </label>
+                      {contributionMapEnabled && (
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <input
+                            type="number"
+                            min={-90}
+                            max={90}
+                            step="any"
+                            value={contributionLatitude}
+                            onChange={(event) =>
+                              setContributionLatitude(event.target.value)
+                            }
+                            className="rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                            placeholder="Latitude"
+                            aria-label="Public map latitude"
+                          />
+                          <input
+                            type="number"
+                            min={-180}
+                            max={180}
+                            step="any"
+                            value={contributionLongitude}
+                            onChange={(event) =>
+                              setContributionLongitude(event.target.value)
+                            }
+                            className="rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                            placeholder="Longitude"
+                            aria-label="Public map longitude"
+                          />
+                          <input
+                            type="number"
+                            min={100}
+                            max={10000}
+                            step={100}
+                            value={contributionMapRadius}
+                            onChange={(event) =>
+                              setContributionMapRadius(event.target.value)
+                            }
+                            className="rounded-xl border border-[#d9adb9] px-3 py-2.5"
+                            placeholder="Radius (m)"
+                            aria-label="Public map radius in metres"
+                          />
+                        </div>
+                      )}
+                    </fieldset>
+                  )}
                   <label className="grid gap-1 text-sm text-[#71545e]">
                     <span>Optional private file evidence (up to 10 MB)</span>
                     <input

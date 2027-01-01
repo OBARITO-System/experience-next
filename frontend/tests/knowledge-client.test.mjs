@@ -181,6 +181,27 @@ test("conversational contribution actions prepare privately before explicit cons
     }),
     undefined,
   );
+  const business = readKnowledgeContributionPreparation({
+    ...metadata,
+    proposalId: "proposal-business-map",
+    kind: "business",
+    label: "Atlas Repairs",
+    value: {
+      schemaType: "LocalBusiness",
+      name: "Atlas Repairs",
+      alternateNames: [],
+      description: "Reviewed clock repair service.",
+      serviceType: "Clock repair",
+      areaServed: ["Dhaka"],
+      mapLocation: {
+        latitude: 23.8103,
+        longitude: 90.4125,
+        radiusMeters: 500,
+      },
+    },
+  });
+  assert.equal(business.kind, "business");
+  assert.equal(business.value.mapLocation.radiusMeters, 500);
 
   const calls = [];
   const fetcher = async (path, init) => {
@@ -298,7 +319,10 @@ test("private file evidence uses multipart intake and cannot authorize publicati
 });
 
 test("public structured disclosure removes private coordinates and credentials", async () => {
-  const { sanitizePublicStructuredData } =
+  const {
+    readPublicKnowledgeMapPoint,
+    sanitizePublicStructuredData,
+  } =
     await import("../lib/knowledge-client.ts");
   const sanitized = sanitizePublicStructuredData({
     name: "Public service",
@@ -318,6 +342,22 @@ test("public structured disclosure removes private coordinates and credentials",
     area: "Dhaka",
     nested: { contact: "public@example.test" },
   });
+  const item = publicResult("mapped-service");
+  item.structuredData.geo = {
+    "@type": "GeoCoordinates",
+    latitude: 23.8103,
+    longitude: 90.4125,
+    publicRadiusMeters: 500,
+  };
+  assert.deepEqual(readPublicKnowledgeMapPoint(item), {
+    publicationId: "publication-mapped-service",
+    title: "Title mapped-service",
+    latitude: 23.8103,
+    longitude: 90.4125,
+    radiusMeters: 500,
+  });
+  item.structuredData.geo.publicRadiusMeters = 99;
+  assert.equal(readPublicKnowledgeMapPoint(item), undefined);
 });
 
 test("superseded search requests are abortable and stale responses are ignored", async () => {
@@ -349,6 +389,21 @@ test("server-described correction and withdrawal actions execute exact protected
         ifMatch: '"4"',
         createdAt: "2027-01-01T00:00:00Z",
         entity: { label: "Dhaka service" },
+        claim: {
+          value: {
+            schemaType: "LocalBusiness",
+            name: "Dhaka service",
+            alternateNames: [],
+            description: "Original service description",
+            serviceType: "Repair",
+            areaServed: ["Dhaka"],
+            mapLocation: {
+              latitude: 23.8103,
+              longitude: 90.4125,
+              radiusMeters: 500,
+            },
+          },
+        },
         sourceIds: ["source-1"],
         utilization: { count: 3, eligible: 2, excluded: 1, held: 0 },
         consent: { state: "granted" },
@@ -372,6 +427,7 @@ test("server-described correction and withdrawal actions execute exact protected
     ],
   });
   assert.equal(items.length, 1);
+  assert.equal(items[0].structuredProfile.schemaType, "LocalBusiness");
   const correction = authorizedContributorAction(
     items[0],
     "correctKnowledgeContribution",
@@ -395,7 +451,10 @@ test("server-described correction and withdrawal actions execute exact protected
     [
       {
         predicate: "provides",
-        value: "Corrected service",
+        value: {
+          ...items[0].structuredProfile,
+          description: "Corrected service",
+        },
         sourceIds: ["source-1"],
       },
     ],
@@ -412,7 +471,7 @@ test("server-described correction and withdrawal actions execute exact protected
     "fixture-withdrawal-key",
     fetcher,
   );
-  assert.equal(calls[0].path, "/api/knowledge/v1/knowledge/intake/text");
+  assert.equal(calls[0].path, "/api/knowledge/v1/knowledge/intake/structured");
   assert.equal(
     calls[1].path,
     "/api/knowledge/v1/knowledge/publications/publication-1/withdraw",
@@ -426,7 +485,19 @@ test("server-described correction and withdrawal actions execute exact protected
     entityId: "entity-1",
     language: "en",
     predicate: "provides",
-    value: "Corrected service",
+    value: {
+      schemaType: "LocalBusiness",
+      name: "Dhaka service",
+      alternateNames: [],
+      description: "Corrected service",
+      serviceType: "Repair",
+      areaServed: ["Dhaka"],
+      mapLocation: {
+        latitude: 23.8103,
+        longitude: 90.4125,
+        radiusMeters: 500,
+      },
+    },
     attribution: "Contributed through OBARITO",
     rights: {
       retrieve: true,

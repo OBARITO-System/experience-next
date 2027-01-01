@@ -29,7 +29,29 @@ test("direct Search exposes filters, stable URLs, pagination and source inspecti
     "Verification:",
     "Inspect source and public structured data",
     "Compare selected",
+    "PublicKnowledgeMap",
   ]) {
     assert.match(page, new RegExp(text));
   }
+});
+
+test("business contribution UI requires explicit public map opt-in", async () => {
+  const assistant = await readFile(
+    new URL("../app/assistant.tsx", import.meta.url),
+    "utf8",
+  );
+  const map = await readFile(
+    new URL("../components/public-knowledge-map.tsx", import.meta.url),
+    "utf8",
+  );
+  for (const text of [
+    'schemaType: "LocalBusiness"',
+    "contributionMapEnabled",
+    "PublicKnowledgeMap",
+  ]) {
+    assert.match(assistant, new RegExp(text));
+  }
+  assert.match(map, /readPublicKnowledgeMapPoint/);
+  assert.match(map, /opted-in location/);
+  assert.doesNotMatch(map, /openstreetmap|google\.com|fetch\(/i);
 });

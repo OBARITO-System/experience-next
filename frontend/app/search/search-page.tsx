@@ -9,6 +9,7 @@ import {
   type PublicKnowledgeResult,
 } from "@/lib/knowledge-client";
 import { publicKnowledgeSearchUrl } from "@/lib/knowledge-gateway";
+import { PublicKnowledgeMap } from "@/components/public-knowledge-map";
 import { useEffect, useRef, useState } from "react";
 
 const field = "rounded-xl border border-[#d9adb9] bg-white px-3 py-2.5 text-sm text-[#3d1824]";
@@ -456,6 +457,7 @@ export const PublicKnowledgeSearchPage = () => {
               Compare selected
             </button>
           </div>
+          <PublicKnowledgeMap items={results} />
           {results.map((item) => (
             <ResultCard
               key={item.publicationId}

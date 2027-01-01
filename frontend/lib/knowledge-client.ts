@@ -61,12 +61,12 @@ export type PreparedKnowledgeContribution = {
 
 export type KnowledgeContributionPreparation = {
   proposalId: string;
-  kind: "service";
+  kind: "service" | "business";
   label: string;
   aliases: string[];
   language: string;
   predicate: string;
-  value: string;
+  value: string | KnowledgeStructuredBusinessProfile;
   rights: {
     retrieve: boolean;
     redistribute: boolean;
@@ -74,6 +74,28 @@ export type KnowledgeContributionPreparation = {
     train: boolean;
     publicAuthorized: boolean;
   };
+};
+
+export type KnowledgeStructuredBusinessProfile = {
+  schemaType: "LocalBusiness";
+  name: string;
+  alternateNames: string[];
+  description: string;
+  serviceType: string;
+  areaServed: string[];
+  mapLocation?: {
+    latitude: number;
+    longitude: number;
+    radiusMeters: number;
+  };
+};
+
+export type PublicKnowledgeMapPoint = {
+  publicationId: string;
+  title: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
 };
 
 export type ContributorItem = {
@@ -87,6 +109,7 @@ export type ContributorItem = {
   createdAt: string;
   sourceIds: string[];
   nextActions: ContributorNextAction[];
+  structuredProfile?: KnowledgeStructuredBusinessProfile;
   utilization: {
     count: number;
     eligible: number;
@@ -237,6 +260,39 @@ export const sanitizePublicStructuredData = (
   return sanitized;
 };
 
+export const readPublicKnowledgeMapPoint = (
+  item: PublicKnowledgeResult,
+): PublicKnowledgeMapPoint | undefined => {
+  const geo = item.structuredData.geo;
+  if (!isRecord(geo) || geo["@type"] !== "GeoCoordinates") return;
+  const latitude = geo.latitude;
+  const longitude = geo.longitude;
+  const radiusMeters = geo.publicRadiusMeters;
+  if (
+    typeof latitude !== "number" ||
+    !Number.isFinite(latitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    typeof longitude !== "number" ||
+    !Number.isFinite(longitude) ||
+    longitude < -180 ||
+    longitude > 180 ||
+    typeof radiusMeters !== "number" ||
+    !Number.isInteger(radiusMeters) ||
+    radiusMeters < 100 ||
+    radiusMeters > 10_000
+  ) {
+    return;
+  }
+  return {
+    publicationId: item.publicationId,
+    title: item.title,
+    latitude,
+    longitude,
+    radiusMeters,
+  };
+};
+
 const readCitation = (value: unknown): KnowledgeCitation | undefined => {
   if (!isRecord(value) || !isRecord(value.provenance)) return;
   const id = text(value.id);
@@ -274,6 +330,89 @@ const readCitations = (value: unknown) => {
   )
     ? citations
     : undefined;
+};
+
+const readKnowledgeStructuredBusinessProfile = (
+  value: unknown,
+): KnowledgeStructuredBusinessProfile | undefined => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          "schemaType",
+          "name",
+          "alternateNames",
+          "description",
+          "serviceType",
+          "areaServed",
+          "mapLocation",
+        ].includes(key),
+    ) ||
+    value.schemaType !== "LocalBusiness"
+  ) {
+    return;
+  }
+  const name = text(value.name)?.trim();
+  const description = text(value.description);
+  const serviceType = text(value.serviceType)?.trim();
+  if (
+    !name ||
+    name.length > 500 ||
+    description === undefined ||
+    description.length > 5_000 ||
+    !serviceType ||
+    serviceType.length > 300 ||
+    !Array.isArray(value.alternateNames) ||
+    value.alternateNames.length > 20 ||
+    !value.alternateNames.every(
+      (item) => typeof item === "string" && item.length <= 500,
+    ) ||
+    !Array.isArray(value.areaServed) ||
+    value.areaServed.length > 20 ||
+    !value.areaServed.every(
+      (item) => typeof item === "string" && item.length <= 500,
+    )
+  ) {
+    return;
+  }
+  let mapLocation: KnowledgeStructuredBusinessProfile["mapLocation"];
+  if (value.mapLocation !== undefined) {
+    if (!isRecord(value.mapLocation)) return;
+    const latitude = value.mapLocation.latitude;
+    const longitude = value.mapLocation.longitude;
+    const radiusMeters = value.mapLocation.radiusMeters;
+    if (
+      Object.keys(value.mapLocation).some(
+        (key) =>
+          !["latitude", "longitude", "radiusMeters"].includes(key),
+      ) ||
+      typeof latitude !== "number" ||
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      typeof longitude !== "number" ||
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180 ||
+      typeof radiusMeters !== "number" ||
+      !Number.isInteger(radiusMeters) ||
+      radiusMeters < 100 ||
+      radiusMeters > 10_000
+    ) {
+      return;
+    }
+    mapLocation = { latitude, longitude, radiusMeters };
+  }
+  return {
+    schemaType: "LocalBusiness",
+    name,
+    alternateNames: value.alternateNames.map((item) => item.trim()),
+    description,
+    serviceType,
+    areaServed: value.areaServed.map((item) => item.trim()),
+    ...(mapLocation ? { mapLocation } : {}),
+  };
 };
 
 const readPublicResult = (
@@ -357,12 +496,15 @@ export const readKnowledgeContributionPreparation = (
   const label = text(value.label)?.trim();
   const language = text(value.language)?.trim();
   const predicate = text(value.predicate)?.trim();
-  const contributionValue = text(value.value);
+  const contributionValue =
+    typeof value.value === "string"
+      ? text(value.value)
+      : readKnowledgeStructuredBusinessProfile(value.value);
   const aliases = value.aliases;
   const rights = value.rights;
   if (
     !proposalId ||
-    value.kind !== "service" ||
+    (value.kind !== "service" && value.kind !== "business") ||
     !label ||
     label.length > 500 ||
     !Array.isArray(aliases) ||
@@ -375,7 +517,9 @@ export const readKnowledgeContributionPreparation = (
     !predicate ||
     predicate.length > 500 ||
     !contributionValue ||
-    contributionValue.length > 200_000 ||
+    (typeof contributionValue === "string" &&
+      contributionValue.length > 200_000) ||
+    (value.kind === "business") !== (typeof contributionValue === "object") ||
     !isRecord(rights)
   ) {
     return;
@@ -407,7 +551,7 @@ export const readKnowledgeContributionPreparation = (
   }
   return {
     proposalId,
-    kind: "service",
+    kind: value.kind,
     label,
     aliases: aliases.map((alias) => String(alias)),
     language,
@@ -708,6 +852,9 @@ export const readContributorItems = (value: unknown) => {
       ? text(item.correction.state)
       : undefined;
     const state = consentState ?? correctionState ?? "proposed";
+    const structuredProfile =
+      isRecord(item.claim) &&
+      readKnowledgeStructuredBusinessProfile(item.claim.value);
     return {
       id,
       ...(entityId ? { entityId } : {}),
@@ -719,6 +866,7 @@ export const readContributorItems = (value: unknown) => {
       createdAt: item.createdAt,
       sourceIds,
       nextActions,
+      ...(structuredProfile ? { structuredProfile } : {}),
       utilization: {
         count: utilization.count,
         eligible: utilization.eligible,
@@ -734,7 +882,7 @@ export const readContributorItems = (value: unknown) => {
 
 export type ContributionClaim = {
   predicate: string;
-  value: string;
+  value: string | KnowledgeStructuredBusinessProfile;
   sourceIds?: string[];
 };
 
@@ -748,14 +896,6 @@ export const requestContributionCorrection = async (
   idempotencyKey: string,
   fetcher: Fetcher = fetch,
 ) => {
-  if (
-    idempotencyKey.length < 16 ||
-    idempotencyKey.length > 128 ||
-    ifMatch.length < 1 ||
-    ifMatch.length > 500
-  ) {
-    throw new Error("The withdrawal mutation headers are invalid.");
-  }
   if (
     idempotencyKey.length < 16 ||
     idempotencyKey.length > 128 ||
@@ -780,8 +920,9 @@ export const requestContributionCorrection = async (
       (claim) =>
         claim.predicate.trim().length < 1 ||
         claim.predicate.length > 200 ||
-        claim.value.trim().length < 1 ||
-        claim.value.length > 4096 ||
+        (typeof claim.value === "string"
+          ? claim.value.trim().length < 1 || claim.value.length > 4096
+          : readKnowledgeStructuredBusinessProfile(claim.value) === undefined) ||
         (claim.sourceIds !== undefined &&
           (claim.sourceIds.length > 100 ||
             claim.sourceIds.some(
@@ -793,28 +934,35 @@ export const requestContributionCorrection = async (
     throw new Error("The correction preview is invalid.");
   }
   const claim = claims[0];
-  return fetcher("/api/knowledge/v1/knowledge/intake/text", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "idempotency-key": idempotencyKey,
-      ...(ifMatch ? { "if-match": ifMatch } : {}),
-    },
-    body: JSON.stringify({
-      entityId,
-      language: "en",
-      predicate: claim.predicate.trim(),
-      value: claim.value.trim(),
-      attribution: "Contributed through OBARITO",
-      rights: {
-        retrieve: true,
-        redistribute: false,
-        commercialize: false,
-        train: false,
-        publicAuthorized: false,
+  const structured = typeof claim.value === "object";
+  return fetcher(
+    `/api/knowledge/v1/knowledge/intake/${
+      structured ? "structured" : "text"
+    }`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": idempotencyKey,
+        ...(ifMatch ? { "if-match": ifMatch } : {}),
       },
-    }),
-  });
+      body: JSON.stringify({
+        entityId,
+        language: "en",
+        predicate: claim.predicate.trim(),
+        value:
+          typeof claim.value === "string" ? claim.value.trim() : claim.value,
+        attribution: "Contributed through OBARITO",
+        rights: {
+          retrieve: true,
+          redistribute: false,
+          commercialize: false,
+          train: false,
+          publicAuthorized: false,
+        },
+      }),
+    },
+  );
 };
 
 export const requestContributionWithdrawal = async (
