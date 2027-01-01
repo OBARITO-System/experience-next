@@ -121,9 +121,14 @@ test("map filtering obeys category, administrative area, radius and bbox", () =>
 
 test("map clustering groups close records without exposing private locations", () => {
   const clustered = clusterMapRecords(FIXTURE_MAP_RECORDS, 6);
+  const publicCoordinateCount = FIXTURE_MAP_RECORDS.filter(
+    (record) =>
+      record.location.visibility === "public" &&
+      record.location.coordinate !== undefined,
+  ).length;
   assert.equal(
     clustered.reduce((count, cluster) => count + cluster.records.length, 0),
-    2,
+    publicCoordinateCount,
   );
   assert.ok(clustered.every((cluster) => cluster.records.length >= 1));
   assert.equal(
@@ -220,4 +225,9 @@ test("business verification remains independent from location precision", () => 
   assert.equal(regionRecord.location.precision, "region");
   assert.equal(regionRecord.location.coordinate, undefined);
   assert.equal(regionRecord.verificationStatus, "verified-business");
+  const publicPreciseRecord = FIXTURE_MAP_RECORDS.find(
+    (record) => record.id === "fixture-public-help-desk",
+  );
+  assert.equal(publicPreciseRecord.location.precision, "precise");
+  assert.equal(publicPreciseRecord.location.visibility, "public");
 });

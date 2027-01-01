@@ -103,6 +103,27 @@ export const FIXTURE_MAP_RECORDS: MapSearchRecord[] = [
     updatedAt: "2027-01-02T00:00:00Z",
   },
   {
+    id: "fixture-public-help-desk",
+    publicationId: "fixture-public-help-desk",
+    revisionId: "fixture-public-help-desk-r1",
+    entityId: "fixture-public-help-desk-entity",
+    title: "Public service help desk (fictional fixture)",
+    description:
+      "Fictional public help desk at an explicitly publishable coordinate, not a residential location.",
+    categories: ["public service", "help desk"],
+    administrativeAreas: ["Bangladesh", "Chattogram", "Cumilla"],
+    location: {
+      precision: "precise",
+      visibility: "public",
+      coordinate: { latitude: 23.4615, longitude: 91.1801 },
+      administrativeAreas: ["Chattogram", "Cumilla"],
+    },
+    verificationStatus: "reviewed",
+    sourceIds: ["fixture-source-public-point"],
+    relevance: 0.86,
+    updatedAt: "2027-01-02T00:00:00Z",
+  },
+  {
     id: "fixture-private-gate",
     publicationId: "fixture-private-gate",
     revisionId: "fixture-private-gate-r1",

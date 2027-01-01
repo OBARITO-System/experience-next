@@ -262,7 +262,16 @@ const LocationPresentation = ({
     </dl>
     {record.location.visibility === "public" &&
     record.location.coordinate &&
-    record.location.radiusMeters ? (
+    record.location.precision === "precise" ? (
+      <p className="mt-4 rounded-xl bg-white p-3 text-xs leading-5 text-[#526158]">
+        Explicitly published public point:{" "}
+        {record.location.coordinate.latitude.toFixed(4)},{" "}
+        {record.location.coordinate.longitude.toFixed(4)}. This is a public
+        service point, not a private residential address.
+      </p>
+    ) : record.location.visibility === "public" &&
+      record.location.coordinate &&
+      record.location.radiusMeters ? (
       <p className="mt-4 rounded-xl bg-white p-3 text-xs leading-5 text-[#526158]">
         Public approximate center:{" "}
         {record.location.coordinate.latitude.toFixed(3)},{" "}
