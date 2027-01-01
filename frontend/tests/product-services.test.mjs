@@ -133,4 +133,8 @@ test("manual pages reconcile only drafts executing at page initialization", asyn
   );
   assert.match(source, /interruptedExecution\.current !== executionId/);
   assert.match(source, /onClick=\{\(\) => void reconcile\(\)\}/);
+  assert.match(
+    source,
+    /draft\.state === "executing"\s*\?\s*draft\.execution\?\.id\s*:\s*draft\.revision/,
+  );
 });

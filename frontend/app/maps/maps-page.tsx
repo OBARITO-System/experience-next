@@ -322,6 +322,7 @@ export function MapsPage() {
   const [error, setError] = useState("");
   const [initialized, setInitialized] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const routeAbortRef = useRef<AbortController | null>(null);
   const indexRef = useRef(new GeographicSearchIndex());
   const latestRef = useRef({
     values,
@@ -338,6 +339,15 @@ export function MapsPage() {
     demo,
     searchBounds,
     selectedPlaceId: selectedPlace?.id ?? null,
+  };
+
+  const invalidateRoute = () => {
+    if (routeAbortRef.current) {
+      routeAbortRef.current.abort();
+      routeAbortRef.current = null;
+      setPlaceLoading(false);
+    }
+    setRoute(null);
   };
 
   const writeUrl = (
@@ -385,6 +395,7 @@ export function MapsPage() {
     } = {},
   ) => {
     if (!searchValues.query.trim()) return;
+    invalidateRoute();
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -501,6 +512,7 @@ export function MapsPage() {
     return () => {
       cancelled = true;
       abortRef.current?.abort();
+      routeAbortRef.current?.abort();
     };
   }, []);
 
@@ -528,9 +540,9 @@ export function MapsPage() {
   };
 
   const choosePlace = async (match: GeocodingResult) => {
+    invalidateRoute();
     setSelectedPlace(match.place);
     setPlaceMatches([]);
-    setRoute(null);
     setPlaceQuery(match.displayName);
     const children = await regionalGeocodingProvider.children(match.place.id);
     setChildPlaces(children);
@@ -553,9 +565,9 @@ export function MapsPage() {
   };
 
   const geocodePlace = async () => {
+    invalidateRoute();
     setPlaceLoading(true);
     setPlaceError("");
-    setRoute(null);
     try {
       const matches = await regionalGeocodingProvider.search(
         placeQuery,
@@ -612,23 +624,38 @@ export function MapsPage() {
     const destination = selectedRecord?.location.coordinate;
     const origin = selectedPlace?.coordinate;
     if (!destination || !origin) return;
+    invalidateRoute();
+    const controller = new AbortController();
+    routeAbortRef.current = controller;
     setPlaceLoading(true);
     setPlaceError("");
     try {
-      setRoute(await routeApiProvider.route(origin, destination));
-    } catch (caught) {
-      setPlaceError(
-        caught instanceof Error
-          ? caught.message
-          : "Regional route unavailable.",
+      const nextRoute = await routeApiProvider.route(
+        origin,
+        destination,
+        controller.signal,
       );
+      if (!controller.signal.aborted && routeAbortRef.current === controller) {
+        setRoute(nextRoute);
+      }
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        setPlaceError(
+          caught instanceof Error
+            ? caught.message
+            : "Regional route unavailable.",
+        );
+      }
     } finally {
-      setPlaceLoading(false);
+      if (routeAbortRef.current === controller) {
+        routeAbortRef.current = null;
+        setPlaceLoading(false);
+      }
     }
   };
 
   const selectRecord = (id: string) => {
-    setRoute(null);
+    invalidateRoute();
     setSelectedId(id);
     writeUrl(values, id, view, demo, searchBounds, selectedPlace?.id ?? null);
     window.requestAnimationFrame(() =>

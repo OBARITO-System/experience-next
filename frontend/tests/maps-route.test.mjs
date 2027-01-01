@@ -54,6 +54,12 @@ test("maps route exposes privacy and distance semantics without remote tile misu
   assert.match(page, /RegionalGeocodingProvider|regionalGeocodingProvider/);
   assert.match(page, /routeApiProvider/);
   assert.match(page, /OSM road-network distance/);
+  assert.match(page, /routeAbortRef/);
+  assert.match(page, /routeApiProvider\.route\([\s\S]*controller\.signal/);
+  assert.match(
+    page,
+    /routeAbortRef\.current === controller[\s\S]*setRoute\(nextRoute\)/,
+  );
   assert.doesNotMatch(page, /Open offline fixture/);
   assert.doesNotMatch(canvas, /tileLayer|openstreetmap|tileUrl|fetch\(/i);
 });

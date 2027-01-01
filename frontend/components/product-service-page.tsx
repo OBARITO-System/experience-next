@@ -1242,7 +1242,11 @@ export const ProductServicePage = ({ service }: { service: DraftService }) => {
 
           {draft ? (
             <DraftEditor
-              key={`${draft.id}:${draft.revision}`}
+              key={`${draft.id}:${
+                draft.state === "executing"
+                  ? draft.execution?.id
+                  : draft.revision
+              }`}
               draft={draft}
               onDraftChange={updateDraft}
             />
