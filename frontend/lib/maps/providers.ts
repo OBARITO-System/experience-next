@@ -52,6 +52,25 @@ export const mapRecordFromPublicKnowledge = (
   const geo = readRecord(item.structuredData.geo);
   const publicVisibility = geo?.publicVisibility;
   const publicPrecision = geo?.publicPrecision;
+  if (
+    publicVisibility !== undefined &&
+    publicVisibility !== "public" &&
+    publicVisibility !== "private"
+  ) {
+    return;
+  }
+  if (
+    publicPrecision !== undefined &&
+    publicPrecision !== "precise" &&
+    publicPrecision !== "approximate"
+  ) {
+    return;
+  }
+  const coordinateBearing =
+    geo !== undefined &&
+    (geo.latitude !== undefined || geo.longitude !== undefined);
+  if (publicVisibility === "private" && coordinateBearing) return;
+  if (publicVisibility === undefined && publicPrecision !== undefined) return;
   const legacyPublicPoint =
     publicVisibility === undefined && publicPrecision === undefined;
   const exposePoint =
@@ -83,7 +102,12 @@ export const mapRecordFromPublicKnowledge = (
         }
       : {
           precision: administrativeAreas.length ? "region" : "precise",
-          visibility: administrativeAreas.length ? "public" : "private",
+          visibility:
+            publicVisibility === "private"
+              ? "private"
+              : administrativeAreas.length
+                ? "public"
+                : "private",
           administrativeAreas,
         },
     verificationStatus,

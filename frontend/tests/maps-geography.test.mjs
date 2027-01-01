@@ -13,7 +13,10 @@ import {
   selectedClusterId,
 } from "../lib/maps/geometry.ts";
 import { GeographicSearchIndex } from "../lib/maps/index.ts";
-import { FIXTURE_MAP_RECORDS } from "../lib/maps/fixtures.ts";
+import {
+  FIXTURE_GEO_OUTPUTS,
+  FIXTURE_MAP_RECORDS,
+} from "../lib/maps/fixtures.ts";
 import {
   mapRecordFromPublicKnowledge,
   PublicKnowledgeMapProvider,
@@ -195,31 +198,64 @@ test("public result conversion only promotes explicitly public map coordinates",
     publicResult({
       structuredData: {
         ...publicResult().structuredData,
-        geo: {
-          ...publicResult().structuredData.geo,
-          publicVisibility: "public",
-          publicPrecision: "precise",
-        },
+        geo: FIXTURE_GEO_OUTPUTS.publicPrecise,
       },
     }),
   );
   assert.equal(preciseRecord.location.precision, "precise");
 
-  for (const publicVisibility of ["private", "unknown"]) {
-    const hiddenRecord = mapRecordFromPublicKnowledge(
+  const explicitApproximate = mapRecordFromPublicKnowledge(
+    publicResult({
+      structuredData: {
+        ...publicResult().structuredData,
+        geo: FIXTURE_GEO_OUTPUTS.publicApproximateWithoutPrecision,
+      },
+    }),
+  );
+  assert.equal(explicitApproximate.location.precision, "approximate");
+
+  const privateWithoutCoordinates = mapRecordFromPublicKnowledge(
+    publicResult({
+      structuredData: {
+        ...publicResult().structuredData,
+        geo: FIXTURE_GEO_OUTPUTS.privateWithoutCoordinates,
+      },
+    }),
+  );
+  assert.equal(privateWithoutCoordinates.location.visibility, "private");
+  assert.equal(privateWithoutCoordinates.location.coordinate, undefined);
+
+  for (const geo of [
+    FIXTURE_GEO_OUTPUTS.malformedPrivateCoordinates,
+    FIXTURE_GEO_OUTPUTS.malformedUnknownVisibility,
+  ]) {
+    assert.equal(
+      mapRecordFromPublicKnowledge(
+        publicResult({
+          structuredData: {
+            ...publicResult().structuredData,
+            geo,
+          },
+        }),
+      ),
+      undefined,
+    );
+  }
+
+  assert.equal(
+    mapRecordFromPublicKnowledge(
       publicResult({
         structuredData: {
           ...publicResult().structuredData,
           geo: {
-            ...publicResult().structuredData.geo,
-            publicVisibility,
+            ...FIXTURE_GEO_OUTPUTS.legacyApproximate,
             publicPrecision: "precise",
           },
         },
       }),
-    );
-    assert.equal(hiddenRecord.location.coordinate, undefined);
-  }
+    ),
+    undefined,
+  );
 
   const genericRecord = mapRecordFromPublicKnowledge(
     publicResult({

@@ -165,6 +165,48 @@ export const FIXTURE_MAP_RECORDS: MapSearchRecord[] = [
   },
 ];
 
+export const FIXTURE_GEO_OUTPUTS = {
+  legacyApproximate: {
+    "@type": "GeoCoordinates",
+    latitude: 23.2461,
+    longitude: 91.1216,
+    publicRadiusMeters: 750,
+  },
+  publicPrecise: {
+    "@type": "GeoCoordinates",
+    latitude: 23.4615,
+    longitude: 91.1801,
+    publicRadiusMeters: 100,
+    publicVisibility: "public",
+    publicPrecision: "precise",
+  },
+  publicApproximateWithoutPrecision: {
+    "@type": "GeoCoordinates",
+    latitude: 23.4588,
+    longitude: 91.1776,
+    publicRadiusMeters: 1_200,
+    publicVisibility: "public",
+  },
+  privateWithoutCoordinates: {
+    "@type": "GeoCoordinates",
+    publicVisibility: "private",
+  },
+  malformedPrivateCoordinates: {
+    "@type": "GeoCoordinates",
+    latitude: 23.2427,
+    longitude: 91.1195,
+    publicRadiusMeters: 100,
+    publicVisibility: "private",
+  },
+  malformedUnknownVisibility: {
+    "@type": "GeoCoordinates",
+    latitude: 23.2427,
+    longitude: 91.1195,
+    publicRadiusMeters: 100,
+    publicVisibility: "unknown",
+  },
+} as const;
+
 export const fixtureMapSearchProvider: MapSearchProvider = {
   async search(request) {
     return {

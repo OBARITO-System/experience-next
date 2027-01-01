@@ -56,7 +56,10 @@ Map points are created only from the bounded public `geo` value returned with a
 reviewed `LocalBusiness` profile. The optional additive
 `geo.publicVisibility` and `geo.publicPrecision` fields identify an explicitly
 public precise point; legacy public points remain approximate, while private or
-unknown visibility is not mapped. Approximate, region, remote,
+unknown visibility is not mapped. These fields are output-only projections,
+not contribution or base-location inputs. A coordinate-bearing private or
+unknown projection is rejected as malformed instead of being silently hidden.
+Approximate, region, remote,
 multiple-coverage, and private locations remain distinct. Business verification
 and location accuracy are displayed as separate facts. Business registration
 drafts are restored for the current browser session without writing private
