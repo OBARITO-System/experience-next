@@ -61,6 +61,8 @@ export type PreparedKnowledgeContribution = {
 
 export type ContributorItem = {
   id: string;
+  entityId?: string;
+  publicationId?: string;
   revisionId?: string;
   ifMatch?: string;
   state: string;
@@ -477,6 +479,12 @@ export const readContributorItems = (value: unknown) => {
     const revisionId = isRecord(item.revision)
       ? identity(item.revision.id)
       : identity(item.revisionId);
+    const entityId = isRecord(item.entity)
+      ? identity(item.entity.id)
+      : identity(item.entityId);
+    const publicationId = isRecord(item.publication)
+      ? identity(item.publication.id)
+      : identity(item.publicationId);
     const ifMatch = isRecord(item.operationDescriptor)
       ? text(item.operationDescriptor.ifMatch)
       : isRecord(item.nextAction)
@@ -513,6 +521,8 @@ export const readContributorItems = (value: unknown) => {
     const state = consentState ?? correctionState ?? "proposed";
     return {
       id,
+      ...(entityId ? { entityId } : {}),
+      ...(publicationId ? { publicationId } : {}),
       ...(revisionId ? { revisionId } : {}),
       ...(ifMatch ? { ifMatch } : {}),
       state,
@@ -536,23 +546,41 @@ export const readContributorItems = (value: unknown) => {
 export type ContributionClaim = {
   predicate: string;
   value: string;
-  sourceIds: string[];
+  sourceIds?: string[];
 };
 
 export const requestContributionCorrection = async (
   action: ContributorNextAction,
   contributionId: string,
+  entityId: string,
   claims: readonly ContributionClaim[],
   reason: string,
-  ifMatch: string | undefined,
+  ifMatch: string,
   idempotencyKey: string,
   fetcher: Fetcher = fetch,
 ) => {
   if (
+    idempotencyKey.length < 16 ||
+    idempotencyKey.length > 128 ||
+    ifMatch.length < 1 ||
+    ifMatch.length > 500
+  ) {
+    throw new Error("The withdrawal mutation headers are invalid.");
+  }
+  if (
+    idempotencyKey.length < 16 ||
+    idempotencyKey.length > 128 ||
+    ifMatch.length < 1 ||
+    ifMatch.length > 500
+  ) {
+    throw new Error("The correction mutation headers are invalid.");
+  }
+  if (
     action.authorized !== true ||
     action.operationId !== "correctKnowledgeContribution" ||
     action.method !== "POST" ||
-    identity(contributionId) === undefined
+    identity(contributionId) === undefined ||
+    identity(entityId) === undefined
   ) {
     throw new Error("The correction action is not authorized.");
   }
@@ -565,16 +593,18 @@ export const requestContributionCorrection = async (
         claim.predicate.length > 200 ||
         claim.value.trim().length < 1 ||
         claim.value.length > 4096 ||
-        claim.sourceIds.length < 1 ||
-        claim.sourceIds.length > 100 ||
-        claim.sourceIds.some((sourceId) => identity(sourceId) === undefined),
+        (claim.sourceIds !== undefined &&
+          (claim.sourceIds.length > 100 ||
+            claim.sourceIds.some(
+              (sourceId) => identity(sourceId) === undefined,
+            ))),
     ) ||
     reason.length > 4000
   ) {
     throw new Error("The correction preview is invalid.");
   }
-  const mutationPath = action.path.replace("{id}", contributionId);
-  return fetcher(`/api/knowledge${mutationPath}`, {
+  const claim = claims[0];
+  return fetcher("/api/knowledge/v1/knowledge/intake/text", {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -582,13 +612,18 @@ export const requestContributionCorrection = async (
       ...(ifMatch ? { "if-match": ifMatch } : {}),
     },
     body: JSON.stringify({
-      baseContributionId: contributionId,
-      claims: claims.map((claim) => ({
-        predicate: claim.predicate.trim(),
-        value: claim.value.trim(),
-        sourceIds: claim.sourceIds,
-      })),
-      reason: reason.trim(),
+      entityId,
+      language: "en",
+      predicate: claim.predicate.trim(),
+      value: claim.value.trim(),
+      attribution: "Contributed through OBARITO",
+      rights: {
+        retrieve: true,
+        redistribute: false,
+        commercialize: false,
+        train: false,
+        publicAuthorized: false,
+      },
     }),
   });
 };
@@ -597,7 +632,7 @@ export const requestContributionWithdrawal = async (
   action: ContributorNextAction,
   contributionId: string,
   reason: string,
-  ifMatch: string | undefined,
+  ifMatch: string,
   idempotencyKey: string,
   fetcher: Fetcher = fetch,
 ) => {
@@ -610,17 +645,20 @@ export const requestContributionWithdrawal = async (
   ) {
     throw new Error("The withdrawal action is not authorized.");
   }
-  const mutationPath = action.path.replace("{id}", contributionId);
-  return fetcher(`/api/knowledge${mutationPath}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "idempotency-key": idempotencyKey,
-      ...(ifMatch ? { "if-match": ifMatch } : {}),
+  const publicationId = contributionId;
+  return fetcher(
+    `/api/knowledge/v1/knowledge/publications/${encodeURIComponent(publicationId)}/withdraw`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": idempotencyKey,
+        ...(ifMatch ? { "if-match": ifMatch } : {}),
+      },
+      body: JSON.stringify({
+        contributionId,
+        reason: reason.trim(),
+      }),
     },
-    body: JSON.stringify({
-      contributionId,
-      reason: reason.trim(),
-    }),
-  });
+  );
 };

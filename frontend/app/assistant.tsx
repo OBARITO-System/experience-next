@@ -1317,10 +1317,11 @@ const LivingServicesPanel: FC<{
     if (
       !correctionTitle.trim() ||
       !correctionText.trim() ||
-      correctionItem.sourceIds.length === 0
+      !correctionItem.entityId ||
+      !correctionItem.ifMatch
     ) {
       setSubmission(
-        "A title, corrected information, and authorized evidence source IDs are required.",
+        "A title, corrected information, entity ID, and current If-Match version are required.",
       );
       return;
     }
@@ -1333,6 +1334,7 @@ const LivingServicesPanel: FC<{
       const response = await requestContributionCorrection(
         action,
         correctionItem.id,
+        correctionItem.entityId ?? "",
         [
           {
             predicate: correctionTitle.trim().slice(0, 200),
@@ -1341,7 +1343,7 @@ const LivingServicesPanel: FC<{
           },
         ],
         correctionReason.trim(),
-        correctionItem.ifMatch,
+        correctionItem.ifMatch ?? "",
         crypto.randomUUID(),
         (input, init) => fetch(input, { ...init, signal: controller.signal }),
       );
@@ -1380,6 +1382,10 @@ const LivingServicesPanel: FC<{
 
   const submitContributionWithdrawal = async () => {
     if (!withdrawalItem || !withdrawalPreview) return;
+    if (!withdrawalItem.ifMatch) {
+      setSubmission("A current If-Match version is required for withdrawal.");
+      return;
+    }
     const action = authorizedContributorAction(
       withdrawalItem,
       "withdrawKnowledgeContribution",
@@ -1396,7 +1402,7 @@ const LivingServicesPanel: FC<{
     try {
       const response = await requestContributionWithdrawal(
         action,
-        withdrawalItem.id,
+        withdrawalItem.publicationId ?? withdrawalItem.id,
         withdrawalReason.trim(),
         withdrawalItem.ifMatch,
         crypto.randomUUID(),
@@ -1794,10 +1800,10 @@ const LivingServicesPanel: FC<{
                           />
                         </label>
                       </div>
-                      {correctionItem.sourceIds.length === 0 && (
+                      {!correctionItem.entityId && (
                         <p className="mt-2 text-xs text-[#7d1f3b]">
-                          Authorized evidence source IDs are not available for
-                          this contribution. Cancellation is the safe option.
+                          A server-owned entity ID is not available for this
+                          contribution. Cancellation is the safe option.
                         </p>
                       )}
                       <div className="mt-3 flex gap-2">
@@ -1818,7 +1824,8 @@ const LivingServicesPanel: FC<{
                             disabled={
                               !correctionTitle.trim() ||
                               !correctionText.trim() ||
-                              correctionItem.sourceIds.length === 0
+                              !correctionItem.entityId ||
+                              !correctionItem.ifMatch
                             }
                             onClick={() => setCorrectionPreview(true)}
                           >
@@ -1879,6 +1886,7 @@ const LivingServicesPanel: FC<{
                           <button
                             type="button"
                             className="rounded-lg bg-[#7d1f3b] px-3 py-2 text-xs font-semibold text-white"
+                            disabled={!withdrawalItem.ifMatch}
                             onClick={() => void submitContributionWithdrawal()}
                           >
                             Confirm withdrawal

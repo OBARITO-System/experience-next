@@ -126,8 +126,8 @@ test("public citation URLs and contribution consent actions fail closed", async 
       state: "proposed",
       contribution: {
         id: "contribution-1",
-        revisionId: "revision-1",
         entityId: "entity-1",
+        revisionId: "revision-1",
         state: "pending",
       },
       consent: {
@@ -196,6 +196,8 @@ test("server-described correction and withdrawal actions execute exact protected
     items: [
       {
         id: "contribution-1",
+        entityId: "entity-1",
+        publicationId: "publication-1",
         revisionId: "revision-1",
         ifMatch: '"4"',
         createdAt: "2027-01-01T00:00:00Z",
@@ -242,6 +244,7 @@ test("server-described correction and withdrawal actions execute exact protected
   await requestContributionCorrection(
     correction,
     "contribution-1",
+    "entity-1",
     [
       {
         predicate: "provides",
@@ -256,19 +259,16 @@ test("server-described correction and withdrawal actions execute exact protected
   );
   await requestContributionWithdrawal(
     withdrawal,
-    "contribution-1",
+    "publication-1",
     "Contributor requested removal",
     '"4"',
     "fixture-withdrawal-key",
     fetcher,
   );
-  assert.equal(
-    calls[0].path,
-    "/api/knowledge/v1/knowledge/contributions/contribution-1/correct",
-  );
+  assert.equal(calls[0].path, "/api/knowledge/v1/knowledge/intake/text");
   assert.equal(
     calls[1].path,
-    "/api/knowledge/v1/knowledge/contributions/contribution-1/withdraw",
+    "/api/knowledge/v1/knowledge/publications/publication-1/withdraw",
   );
   assert.equal(
     calls[0].init.headers["idempotency-key"],
@@ -276,15 +276,18 @@ test("server-described correction and withdrawal actions execute exact protected
   );
   assert.equal(calls[0].init.headers["if-match"], '"4"');
   assert.deepEqual(JSON.parse(calls[0].init.body), {
-    baseContributionId: "contribution-1",
-    claims: [
-      {
-        predicate: "provides",
-        value: "Corrected service",
-        sourceIds: ["source-1"],
-      },
-    ],
-    reason: "Typo correction",
+    entityId: "entity-1",
+    language: "en",
+    predicate: "provides",
+    value: "Corrected service",
+    attribution: "Contributed through OBARITO",
+    rights: {
+      retrieve: true,
+      redistribute: false,
+      commercialize: false,
+      train: false,
+      publicAuthorized: false,
+    },
   });
 });
 
