@@ -1620,6 +1620,7 @@ export const activeTaskDraft = (
 export const saveTaskDraft = (
   draft: TaskDraft,
   storage: TaskDraftStorage | undefined = browserStorage(),
+  options: { activate?: boolean } = {},
 ) => {
   if (!storage) {
     if (typeof window !== "undefined") {
@@ -1641,7 +1642,9 @@ export const saveTaskDraft = (
     JSON.stringify({
       activeByScope: {
         ...index.activeByScope,
-        [scopeKey]: valid.id,
+        ...(options.activate === false
+          ? {}
+          : { [scopeKey]: valid.id }),
       },
       drafts: [...drafts, valid].slice(-20),
     }),

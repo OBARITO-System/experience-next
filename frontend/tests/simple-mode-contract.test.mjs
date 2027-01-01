@@ -43,7 +43,7 @@ test("Simple composer does not expose attachment, drop, or suggestion controls",
   );
   assert.match(
     thread,
-    /const SimpleComposerAction[\s\S]*AuiIf condition=\{\(state\) => state\.composer\.canCancel\}/,
+    /const SimpleComposerAction[\s\S]*state\.thread\.isRunning && state\.thread\.capabilities\.cancel/,
   );
   assert.match(thread, /\{!simple && \(/);
   assert.match(

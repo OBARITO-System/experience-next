@@ -249,6 +249,78 @@ test("accepted and interrupted operations reconcile with the same idempotency ke
   assert.equal(persisted.execution.receiptId, "receipt-1");
 });
 
+test("late reconciliation never reactivates a newer scoped draft", async () => {
+  const {
+    activeTaskDraft,
+    beginTaskDraftExecution,
+    confirmTaskDraft,
+    createTaskDraft,
+    saveTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const { reconcileTaskDraftService } = await import(
+    "../lib/task-draft-service.ts"
+  );
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "create-workspace-task",
+      activeWorkspaceId: "workspace-1",
+      values: {
+        taskTitle: "Old request",
+        taskDetails: "Inspect the old request.",
+        projectReference: "project-1",
+      },
+    }),
+  );
+  const executing = beginTaskDraftExecution(
+    confirmed,
+    confirmed.confirmation.id,
+  );
+  saveTaskDraft(executing, storage);
+  let release;
+  const response = new Promise((resolve) => {
+    release = resolve;
+  });
+  const pending = reconcileTaskDraftService(executing, {
+    storage,
+    requester: async () => response,
+  });
+  const newer = createTaskDraft({
+    owner,
+    action: "create-workspace-task",
+    activeWorkspaceId: "workspace-1",
+    values: {
+      taskTitle: "New request",
+      taskDetails: "Inspect the new request.",
+      projectReference: "project-1",
+    },
+  });
+  saveTaskDraft(newer, storage);
+  release({
+    data: { status: "completed", receiptId: "late-receipt" },
+    version: '"8"',
+  });
+  const result = await pending;
+
+  assert.equal(result.id, newer.id);
+  assert.equal(result.values.taskTitle, "New request");
+  assert.equal(
+    activeTaskDraft(
+      owner,
+      undefined,
+      { activeWorkspaceId: "workspace-1" },
+      storage,
+    ).id,
+    newer.id,
+  );
+});
+
 test("authoritative 2xx failure statuses are not misclassified as pending", async () => {
   const {
     beginTaskDraftExecution,

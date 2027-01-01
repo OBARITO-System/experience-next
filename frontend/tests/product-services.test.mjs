@@ -54,3 +54,17 @@ test("direct route sources keep private content out of references", async () => 
   assert.equal(JSON.stringify(next.sourceRefs).includes("C:\\\\"), false);
 });
 
+test("manual pages reconcile only drafts executing at page initialization", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(
+    new URL("../components/product-service-page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /useRef<string \| undefined>\(\s*draft\.state === "executing"/,
+  );
+  assert.match(source, /interruptedExecution\.current !== executionId/);
+  assert.match(source, /onClick=\{\(\) => void reconcile\(\)\}/);
+});
+

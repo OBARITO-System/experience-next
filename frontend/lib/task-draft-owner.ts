@@ -39,8 +39,11 @@ export const browserGuestDraftOwner = (): DraftOwner => {
 
 export const draftOwnerFromUser = (user: unknown): DraftOwner => {
   const identity = conversationIdentityScope(user);
-  if (identity.kind === "guest" && (identity.id === "guest" || !identity.id)) {
+  if (identity.kind === "guest" && identity.id === "guest") {
     return browserGuestDraftOwner();
+  }
+  if (!validScopeId(identity.id)) {
+    throw new Error("The account has no valid stable scope identifier.");
   }
   return identity;
 };

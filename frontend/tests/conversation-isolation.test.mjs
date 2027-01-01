@@ -44,3 +44,28 @@ test("draft owner access remains pending until authorized identity resolves", as
   });
 });
 
+test("authenticated display names never become account scope identifiers", async () => {
+  const { conversationIdentityScope } = await import(
+    "../lib/conversation-scope.ts"
+  );
+
+  assert.throws(
+    () =>
+      conversationIdentityScope({
+        name: "Same Display Name",
+        obaritoKind: "authenticated",
+      }),
+    /stable scope identifier/,
+  );
+  assert.notEqual(
+    conversationIdentityScope({
+      id: "account-1",
+      name: "Same Display Name",
+    }).id,
+    conversationIdentityScope({
+      id: "account-2",
+      name: "Same Display Name",
+    }).id,
+  );
+});
+

@@ -179,6 +179,60 @@ const quarantineSettlement = (
   );
 };
 
+const dispatchLockName = (draft: TaskDraft) =>
+  `obarito-draft-dispatch:${taskDraftOwnerKey(draft.owner)}:${draft.execution!.id}`;
+
+const withDispatchLock = async <T,>(
+  draft: TaskDraft,
+  operation: () => T | Promise<T>,
+) => {
+  if (typeof window === "undefined") return operation();
+  const locks = navigator.locks;
+  if (!locks) {
+    throw new Error(
+      "This browser cannot coordinate task dispatch safely across tabs.",
+    );
+  }
+  return locks.request(dispatchLockName(draft), operation);
+};
+
+const requireDispatchLock = () => {
+  if (typeof window !== "undefined" && !navigator.locks) {
+    throw new Error(
+      "This browser cannot coordinate task dispatch safely across tabs.",
+    );
+  }
+};
+
+const persistExecutionResult = async (
+  expected: TaskDraft,
+  settled: TaskDraft,
+  storage: TaskDraftStorage | undefined,
+  auditResult: unknown,
+) =>
+  withDispatchLock(expected, () => {
+    const expectedExecution = expected.execution;
+    if (!expectedExecution) return expected;
+    if (!storage) return settled;
+    const current = activeTaskDraft(
+      expected.owner,
+      expected.service,
+      taskDraftScope(expected),
+      storage,
+    );
+    if (
+      !current ||
+      current.id !== expected.id ||
+      current.revision !== expected.revision ||
+      current.execution?.id !== expectedExecution.id ||
+      current.execution?.dispatchStatus !== expectedExecution.dispatchStatus
+    ) {
+      quarantineSettlement(storage, expected, auditResult);
+      return current ?? expected;
+    }
+    return saveTaskDraft(settled, storage, { activate: false });
+  });
+
 export const executeTaskDraftService = async (
   draft: TaskDraft,
   {
@@ -230,33 +284,9 @@ export const executeTaskDraftService = async (
       claimed: true,
     };
   };
-  const lockManager =
-    typeof navigator !== "undefined" ? navigator.locks : undefined;
-  const claimed =
-    lockManager !== undefined
-      ? await lockManager.request(
-          `obarito-draft-dispatch:${taskDraftOwnerKey(draft.owner)}:${execution.id}`,
-          claim,
-        )
-      : claim();
+  const claimed = await withDispatchLock(draft, claim);
   const started = claimed.draft;
   if (!claimed.claimed) return started;
-  const stillCurrent = () => {
-    const current = activeTaskDraft(
-      draft.owner,
-      draft.service,
-      taskDraftScope(draft),
-      effectiveStorage,
-    );
-    return (
-      !effectiveStorage ||
-      !current ||
-      (current.id === started.id &&
-        current.revision === started.revision &&
-        current.execution?.id === started.execution?.id &&
-        current.execution.dispatchStatus === "started")
-    );
-  };
   try {
     const response = await requester<Record<string, unknown>>(
       {
@@ -264,17 +294,6 @@ export const executeTaskDraftService = async (
         ...(signal ? { signal } : {}),
       },
     );
-    if (!stillCurrent()) {
-      quarantineSettlement(effectiveStorage, started, response.data);
-      return (
-        activeTaskDraft(
-          draft.owner,
-          draft.service,
-          taskDraftScope(draft),
-          effectiveStorage,
-        ) ?? started
-      );
-    }
     const settled = serviceSettlement(
       started,
       execution.id,
@@ -283,23 +302,13 @@ export const executeTaskDraftService = async (
         version?: string;
       },
     );
-    return saveTaskDraft(settled, effectiveStorage);
+    return persistExecutionResult(
+      started,
+      settled,
+      effectiveStorage,
+      response.data,
+    );
   } catch (error) {
-    if (!stillCurrent()) {
-      quarantineSettlement(
-        effectiveStorage,
-        started,
-        error instanceof Error ? { status: "error" } : undefined,
-      );
-      return (
-        activeTaskDraft(
-          draft.owner,
-          draft.service,
-          taskDraftScope(draft),
-          effectiveStorage,
-        ) ?? started
-      );
-    }
     const message =
       error instanceof ProductServiceError
         ? `${error.code}${error.status ? ` (${error.status})` : ""}${
@@ -308,12 +317,14 @@ export const executeTaskDraftService = async (
         : error instanceof Error
           ? error.message
           : "The service operation failed.";
-    return saveTaskDraft(
+    return persistExecutionResult(
+      started,
       settleTaskDraftExecution(started, execution.id, {
         status: "failed",
         error: message,
       }),
       effectiveStorage,
+      { status: "error" },
     );
   }
 };
@@ -334,6 +345,7 @@ export const reconcileTaskDraftService = async (
   if (!execution || draft.state !== "executing") {
     throw new Error("There is no executing operation to reconcile.");
   }
+  requireDispatchLock();
   const effectiveStorage = (() => {
     if (storage || typeof window === "undefined") return storage;
     try {
@@ -371,18 +383,25 @@ export const reconcileTaskDraftService = async (
         version?: string;
       },
     );
-    return saveTaskDraft(settled, effectiveStorage);
+    return persistExecutionResult(
+      draft,
+      settled,
+      effectiveStorage,
+      response.data,
+    );
   } catch (error) {
     const message =
       error instanceof Error
         ? error.message
         : "The service status could not be reloaded.";
-    return saveTaskDraft(
+    return persistExecutionResult(
+      draft,
       settleTaskDraftExecution(draft, execution.id, {
         status: "executing",
         result: { reconciliationError: message },
       }),
       effectiveStorage,
+      { status: "error" },
     );
   }
 };

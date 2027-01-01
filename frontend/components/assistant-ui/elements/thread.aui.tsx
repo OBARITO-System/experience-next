@@ -245,7 +245,11 @@ const Composer: FC<{ simple?: boolean }> = ({ simple = false }) => {
 };
 
 const SimpleComposerAction: FC = () => (
-  <AuiIf condition={(state) => state.composer.canCancel}>
+  <AuiIf
+    condition={(state) =>
+      state.thread.isRunning && state.thread.capabilities.cancel
+    }
+  >
     <div className="aui-simple-composer-action flex items-center justify-end">
       <ComposerPrimitive.Cancel asChild>
         <Button
@@ -253,7 +257,7 @@ const SimpleComposerAction: FC = () => (
           variant="ghost"
           size="icon"
           className="size-7 rounded-full"
-          aria-label="Stop generating or cancel sending"
+          aria-label="Stop generating"
         >
           <SquareIcon className="size-3.5 fill-current" />
         </Button>

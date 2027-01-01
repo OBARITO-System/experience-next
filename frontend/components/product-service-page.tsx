@@ -119,7 +119,9 @@ const DraftEditor = ({
   const [values, setValues] = useState<Record<string, string>>(draft.values);
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
-  const reconciledExecution = useRef<string | undefined>(undefined);
+  const interruptedExecution = useRef<string | undefined>(
+    draft.state === "executing" ? draft.execution?.id : undefined,
+  );
 
   useEffect(() => {
     setValues(draft.values);
@@ -224,11 +226,11 @@ const DraftEditor = ({
     if (
       draft.state !== "executing" ||
       !executionId ||
-      reconciledExecution.current === executionId
+      interruptedExecution.current !== executionId
     ) {
       return;
     }
-    reconciledExecution.current = executionId;
+    interruptedExecution.current = undefined;
     void reconcile();
   }, [draft, reconcile]);
 
@@ -386,7 +388,7 @@ const DraftEditor = ({
             Save draft
           </button>
         )}
-        {!terminal && draft.history.length > 0 && (
+        {!terminal && draft.permissions.canEdit && draft.history.length > 0 && (
           <button
             type="button"
             className={secondaryButton}
@@ -436,7 +438,9 @@ const DraftEditor = ({
             {working ? "Checking…" : "Reload authoritative service status"}
           </button>
         )}
-        {draft.state !== "paused" && !terminal && (
+        {["collecting", "clarification", "ready", "confirmation"].includes(
+          draft.state,
+        ) && (
           <button
             type="button"
             className={secondaryButton}
