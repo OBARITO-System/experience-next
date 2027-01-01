@@ -117,6 +117,9 @@ export class PublicKnowledgeMapProvider implements MapSearchProvider {
   }
 
   async search(request: MapSearchRequest, signal?: AbortSignal) {
+    if (request.sort === "distance" && !request.center) {
+      throw new Error("Distance sorting requires a valid search center.");
+    }
     const seenCursors = new Set<string>();
     const items: PublicKnowledgeResult[] = [];
     let cursor = request.cursor;

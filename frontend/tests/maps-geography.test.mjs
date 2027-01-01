@@ -16,6 +16,7 @@ import { GeographicSearchIndex } from "../lib/maps/index.ts";
 import {
   FIXTURE_GEO_OUTPUTS,
   FIXTURE_MAP_RECORDS,
+  fixtureMapSearchProvider,
 } from "../lib/maps/fixtures.ts";
 import {
   mapRecordFromPublicKnowledge,
@@ -25,6 +26,10 @@ import {
   parseSearchBounds,
   serializeSearchBounds,
 } from "../lib/maps/url-state.ts";
+import {
+  canLoadMoreMapSearch,
+  readMapSearchCenter,
+} from "../lib/maps/search-state.ts";
 
 const publicResult = (overrides = {}) => ({
   publicationId: "publication-1",
@@ -434,6 +439,64 @@ test("search bounds survive URL restore and pagination requests", async () => {
     limit: 50,
   });
   assert.equal(requests[0].searchParams.get("cursor"), "cursor-2");
+});
+
+test("editing submitted filters invalidates the load-more cursor", () => {
+  const submitted = {
+    query: "pump",
+    language: "en",
+    category: "",
+    administrativeArea: "Cumilla",
+    latitude: "",
+    longitude: "",
+    radiusKm: "25",
+    sort: "relevance",
+  };
+  assert.equal(
+    canLoadMoreMapSearch("cursor-2", { ...submitted }, submitted),
+    true,
+  );
+  assert.equal(
+    canLoadMoreMapSearch(
+      "cursor-2",
+      { ...submitted, administrativeArea: "Laksam" },
+      submitted,
+    ),
+    false,
+  );
+});
+
+test("distance sorting requires an explicitly valid center", async () => {
+  const values = {
+    query: "pump",
+    language: "en",
+    category: "",
+    administrativeArea: "",
+    latitude: "23.2427",
+    longitude: "",
+    radiusKm: "25",
+    sort: "distance",
+  };
+  assert.equal(readMapSearchCenter(values), undefined);
+  assert.deepEqual(
+    readMapSearchCenter({ ...values, longitude: "91.1195" }),
+    { latitude: 23.2427, longitude: 91.1195 },
+  );
+  assert.equal(readMapSearchCenter({ ...values, latitude: "91" }), undefined);
+  const request = {
+    query: "pump",
+    language: "en",
+    sort: "distance",
+    limit: 50,
+  };
+  await assert.rejects(
+    fixtureMapSearchProvider.search(request),
+    /valid search center/,
+  );
+  await assert.rejects(
+    new PublicKnowledgeMapProvider().search(request),
+    /valid search center/,
+  );
 });
 
 test("non-LocalBusiness Search results are rejected from the map", async () => {

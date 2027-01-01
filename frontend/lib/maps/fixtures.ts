@@ -209,6 +209,9 @@ export const FIXTURE_GEO_OUTPUTS = {
 
 export const fixtureMapSearchProvider: MapSearchProvider = {
   async search(request) {
+    if (request.sort === "distance" && !request.center) {
+      throw new Error("Distance sorting requires a valid search center.");
+    }
     return {
       records: filterMapRecords(FIXTURE_MAP_RECORDS, {
         query: request.query,

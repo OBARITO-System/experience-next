@@ -13,6 +13,9 @@ test("maps route uses the public Search provider without inference", async () =>
   assert.match(page, /Accessible map results/);
   assert.match(page, /searchBounds/);
   assert.match(page, /cursor: nextCursor/);
+  assert.match(page, /canLoadMoreMapSearch/);
+  assert.match(page, /editValues/);
+  assert.match(page, /Distance ordering needs valid center coordinates/);
   assert.doesNotMatch(page, /\/api\/chat|generative|inference/i);
 });
 

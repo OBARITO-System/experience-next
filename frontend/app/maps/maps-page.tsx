@@ -21,6 +21,11 @@ import {
   parseSearchBounds,
   serializeSearchBounds,
 } from "@/lib/maps/url-state";
+import {
+  canLoadMoreMapSearch,
+  readMapSearchCenter,
+  type MapSearchValues,
+} from "@/lib/maps/search-state";
 
 const DEFAULT_CENTER: GeoCoordinate = {
   latitude: 23.35,
@@ -31,17 +36,6 @@ const field =
   "min-h-11 rounded-xl border border-[#bccbc0] bg-white px-3 py-2 text-sm text-[#163428] outline-none transition focus:border-[#176b4b] focus:ring-2 focus:ring-[#b9dfca]";
 const primaryButton =
   "min-h-11 rounded-xl bg-[#145a40] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#0d4934] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#176b4b] disabled:cursor-not-allowed disabled:opacity-50";
-
-type SearchValues = {
-  query: string;
-  language: string;
-  category: string;
-  administrativeArea: string;
-  latitude: string;
-  longitude: string;
-  radiusKm: string;
-  sort: MapSearchSort;
-};
 
 type MapView = {
   center: GeoCoordinate;
@@ -54,7 +48,7 @@ const readNumber = (value: string) => {
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 
-const initialValues = (): SearchValues => ({
+const initialValues = (): MapSearchValues => ({
   query: "",
   language: "en",
   category: "",
@@ -100,7 +94,7 @@ const readInitialState = () => {
       radiusKm: params.get("radiusKm") ?? "25",
       sort:
         params.get("sort") === "distance" ? "distance" : "relevance",
-    } satisfies SearchValues,
+    } satisfies MapSearchValues,
     selectedId: params.get("selected"),
     searchBounds: parseSearchBounds(params.get("searchBounds")),
     view: hasMapView
@@ -293,7 +287,9 @@ const LocationPresentation = ({
 );
 
 export function MapsPage() {
-  const [values, setValues] = useState<SearchValues>(initialValues);
+  const [values, setValues] = useState<MapSearchValues>(initialValues);
+  const [submittedValues, setSubmittedValues] =
+    useState<MapSearchValues | null>(null);
   const [records, setRecords] = useState<MapSearchRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<MapView>({
@@ -331,7 +327,7 @@ export function MapsPage() {
   };
 
   const writeUrl = (
-    searchValues: SearchValues,
+    searchValues: MapSearchValues,
     selected: string | null,
     mapView: MapView,
     fixtureMode: boolean,
@@ -360,7 +356,7 @@ export function MapsPage() {
   };
 
   const search = async (
-    searchValues: SearchValues,
+    searchValues: MapSearchValues,
     options: {
       fixtureMode?: boolean;
       preserveView?: boolean;
@@ -377,31 +373,23 @@ export function MapsPage() {
     abortRef.current = controller;
     setLoading(true);
     setError("");
-    const latitude = readNumber(searchValues.latitude);
-    const longitude = readNumber(searchValues.longitude);
-    const formCenter =
-      latitude !== undefined &&
-      longitude !== undefined &&
-      latitude >= -90 &&
-      latitude <= 90 &&
-      longitude >= -180 &&
-      longitude <= 180
-        ? { latitude, longitude }
-        : undefined;
+    const formCenter = readMapSearchCenter(searchValues);
     const radiusKm = readNumber(searchValues.radiusKm);
     const requestedBbox = options.searchBounds ?? null;
     const bboxRadius = requestedBbox
       ? radiusForBoundingBox(requestedBbox)
       : undefined;
-    const center =
-      requestedBbox && bboxRadius !== undefined && bboxRadius <= 2_000
-        ? centerOfBoundingBox(requestedBbox)
-        : formCenter;
+    const center = requestedBbox
+      ? centerOfBoundingBox(requestedBbox)
+      : formCenter;
     const provider =
       options.fixtureMode ?? demo
         ? fixtureMapSearchProvider
         : new PublicKnowledgeMapProvider();
     try {
+      if (searchValues.sort === "distance" && !center) {
+        throw new Error("Distance sorting requires a valid search center.");
+      }
       const response = await provider.search(
         {
           query: searchValues.query.trim(),
@@ -432,6 +420,7 @@ export function MapsPage() {
       }
       const visibleRecords = indexRef.current.snapshot();
       setRecords(visibleRecords);
+      setSubmittedValues({ ...searchValues });
       setNextCursor(response.nextCursor);
       setSource(response.source);
       setSearchBounds(requestedBbox);
@@ -488,13 +477,24 @@ export function MapsPage() {
     () => records.find((record) => record.id === selectedId),
     [records, selectedId],
   );
-  const searchCenter = (() => {
-    const latitude = readNumber(values.latitude);
-    const longitude = readNumber(values.longitude);
-    return latitude !== undefined && longitude !== undefined
-      ? { latitude, longitude }
-      : undefined;
-  })();
+  const searchCenter = readMapSearchCenter(values);
+  const distanceNeedsCenter =
+    values.sort === "distance" && searchCenter === undefined;
+  const loadMoreValues = canLoadMoreMapSearch(
+    nextCursor,
+    values,
+    submittedValues,
+  )
+    ? submittedValues
+    : null;
+
+  const editValues = (
+    update: (current: MapSearchValues) => MapSearchValues,
+  ) => {
+    setNextCursor(null);
+    setSubmittedValues(null);
+    setValues(update);
+  };
 
   const selectRecord = (id: string) => {
     setSelectedId(id);
@@ -527,7 +527,7 @@ export function MapsPage() {
       longitude: view.center.longitude.toFixed(5),
       sort: "distance" as const,
     };
-    setValues(nextValues);
+    editValues(() => nextValues);
     writeUrl(nextValues, selectedId, view, demo, searchBounds);
   };
 
@@ -594,7 +594,7 @@ export function MapsPage() {
               className={field}
               value={values.query}
               onChange={(event) =>
-                setValues((current) => ({
+                editValues((current) => ({
                   ...current,
                   query: event.target.value,
                 }))
@@ -611,7 +611,7 @@ export function MapsPage() {
               className={field}
               value={values.category}
               onChange={(event) =>
-                setValues((current) => ({
+                editValues((current) => ({
                   ...current,
                   category: event.target.value,
                 }))
@@ -626,7 +626,7 @@ export function MapsPage() {
               className={field}
               value={values.administrativeArea}
               onChange={(event) =>
-                setValues((current) => ({
+                editValues((current) => ({
                   ...current,
                   administrativeArea: event.target.value,
                 }))
@@ -651,7 +651,7 @@ export function MapsPage() {
                   step="any"
                   value={values.latitude}
                   onChange={(event) =>
-                    setValues((current) => ({
+                    editValues((current) => ({
                       ...current,
                       latitude: event.target.value,
                     }))
@@ -668,7 +668,7 @@ export function MapsPage() {
                   step="any"
                   value={values.longitude}
                   onChange={(event) =>
-                    setValues((current) => ({
+                    editValues((current) => ({
                       ...current,
                       longitude: event.target.value,
                     }))
@@ -685,7 +685,7 @@ export function MapsPage() {
                   step="any"
                   value={values.radiusKm}
                   onChange={(event) =>
-                    setValues((current) => ({
+                    editValues((current) => ({
                       ...current,
                       radiusKm: event.target.value,
                     }))
@@ -698,7 +698,7 @@ export function MapsPage() {
                   className={field}
                   value={values.sort}
                   onChange={(event) =>
-                    setValues((current) => ({
+                    editValues((current) => ({
                       ...current,
                       sort: event.target.value as MapSearchSort,
                     }))
@@ -721,7 +721,11 @@ export function MapsPage() {
           </details>
 
           <div className="flex flex-wrap gap-2 md:col-span-12">
-            <button type="submit" className={primaryButton} disabled={loading}>
+            <button
+              type="submit"
+              className={primaryButton}
+              disabled={loading || distanceNeedsCenter}
+            >
               {loading ? "Searching…" : "Search public services"}
             </button>
             <button
@@ -740,7 +744,7 @@ export function MapsPage() {
                 className={`${field} w-24`}
                 value={values.language}
                 onChange={(event) =>
-                  setValues((current) => ({
+                  editValues((current) => ({
                     ...current,
                     language: event.target.value,
                   }))
@@ -750,6 +754,15 @@ export function MapsPage() {
               />
             </label>
           </div>
+          {distanceNeedsCenter ? (
+            <p
+              className="text-xs text-[#7d263e] md:col-span-12"
+              role="status"
+            >
+              Distance ordering needs valid center coordinates. Choose “Use map
+              center” or provide both coordinates before searching.
+            </p>
+          ) : null}
         </form>
 
         {error ? (
@@ -786,7 +799,7 @@ export function MapsPage() {
           </p>
           <p className="text-xs text-[#68766d]">
             Source: {source === "fixture" ? "fictional fixture" : "public Search"}
-            {nextCursor ? " · more available" : ""}
+            {loadMoreValues ? " · more available" : ""}
           </p>
         </div>
 
@@ -842,13 +855,13 @@ export function MapsPage() {
                   </p>
                 </div>
               ) : null}
-              {nextCursor ? (
+              {loadMoreValues && nextCursor ? (
                 <button
                   type="button"
                   className={`${primaryButton} w-full`}
                   disabled={loading}
                   onClick={() =>
-                    void search(values, {
+                    void search(loadMoreValues, {
                       cursor: nextCursor,
                       append: true,
                       preserveView: true,
