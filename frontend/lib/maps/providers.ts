@@ -21,9 +21,15 @@ const readStringArray = (value: unknown) =>
       )
     : [];
 
+const readRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
 export const mapRecordFromPublicKnowledge = (
   item: PublicKnowledgeResult,
-): MapSearchRecord => {
+): MapSearchRecord | undefined => {
+  if (item.structuredData["@type"] !== "LocalBusiness") return;
   const point = readPublicKnowledgeMapPoint(item);
   const structured = item.structuredData;
   const serviceType =
@@ -43,6 +49,18 @@ export const mapRecordFromPublicKnowledge = (
     typeof item.verification.status === "string"
       ? item.verification.status
       : "not-verified";
+  const geo = readRecord(item.structuredData.geo);
+  const publicVisibility = geo?.publicVisibility;
+  const publicPrecision = geo?.publicPrecision;
+  const legacyPublicPoint =
+    publicVisibility === undefined && publicPrecision === undefined;
+  const exposePoint =
+    point !== undefined &&
+    (legacyPublicPoint || publicVisibility === "public");
+  const precisePoint =
+    exposePoint &&
+    publicVisibility === "public" &&
+    publicPrecision === "precise";
   return {
     id: item.publicationId,
     publicationId: item.publicationId,
@@ -52,9 +70,9 @@ export const mapRecordFromPublicKnowledge = (
     description: item.snippet,
     categories: [...new Set(categories)].filter(Boolean),
     administrativeAreas,
-    location: point
+    location: exposePoint
       ? {
-          precision: "approximate",
+          precision: precisePoint ? "precise" : "approximate",
           visibility: "public",
           coordinate: {
             latitude: point.latitude,
@@ -82,33 +100,53 @@ export class PublicKnowledgeMapProvider implements MapSearchProvider {
   }
 
   async search(request: MapSearchRequest, signal?: AbortSignal) {
-    const response = await this.fetcher(
-      publicKnowledgeSearchUrl(request.query, request.language, {
-        limit: request.limit,
-        cursor: request.cursor,
-        serviceType: request.category,
-        areaServed: request.administrativeArea,
-        lat: request.center?.latitude,
-        lon: request.center?.longitude,
-        radiusKm: request.radiusKm,
-      }),
-      { signal },
-    );
-    const body: unknown = await response.json();
-    const search = response.ok ? readPublicKnowledgeSearch(body) : undefined;
-    if (!search) {
-      const code =
-        typeof body === "object" &&
-        body !== null &&
-        "code" in body &&
-        typeof body.code === "string"
-          ? body.code
-          : `SEARCH_FAILED_${response.status}`;
-      throw new Error(code);
+    const seenCursors = new Set<string>();
+    const items: PublicKnowledgeResult[] = [];
+    let cursor = request.cursor;
+    let nextCursor: string | null = null;
+    for (let page = 0; ; page += 1) {
+      const response = await this.fetcher(
+        publicKnowledgeSearchUrl(request.query, request.language, {
+          limit: request.limit,
+          cursor,
+          kind: "business",
+          serviceType: request.category,
+          areaServed: request.administrativeArea,
+          lat: request.center?.latitude,
+          lon: request.center?.longitude,
+          radiusKm: request.radiusKm,
+        }),
+        { signal },
+      );
+      const body: unknown = await response.json();
+      const search = response.ok ? readPublicKnowledgeSearch(body) : undefined;
+      if (!search) {
+        const code =
+          typeof body === "object" &&
+          body !== null &&
+          "code" in body &&
+          typeof body.code === "string"
+            ? body.code
+            : `SEARCH_FAILED_${response.status}`;
+        throw new Error(code);
+      }
+      items.push(...search.items);
+      nextCursor = search.nextCursor;
+      if (request.sort !== "distance" || !nextCursor) break;
+      if (page >= 19 || seenCursors.has(nextCursor)) {
+        throw new Error("Distance ordering could not cover all search results.");
+      }
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    const recordsById = new Map<string, MapSearchRecord>();
+    for (const item of items) {
+      const record = mapRecordFromPublicKnowledge(item);
+      if (record) recordsById.set(record.id, record);
     }
     return {
       records: filterMapRecords(
-        search.items.map(mapRecordFromPublicKnowledge),
+        [...recordsById.values()],
         {
           category: request.category,
           administrativeArea: request.administrativeArea,
@@ -119,7 +157,7 @@ export class PublicKnowledgeMapProvider implements MapSearchProvider {
           limit: request.limit,
         },
       ),
-      nextCursor: search.nextCursor,
+      nextCursor: request.sort === "distance" ? null : nextCursor,
       source: "public-search" as const,
     };
   }

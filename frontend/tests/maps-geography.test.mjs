@@ -4,11 +4,13 @@ import test from "node:test";
 import {
   boundingBoxForRadius,
   centerOfBoundingBox,
+  clusterFitCoordinates,
   clusterMapRecords,
   containsCoordinate,
   distanceKm,
   filterMapRecords,
   radiusForBoundingBox,
+  selectedClusterId,
 } from "../lib/maps/geometry.ts";
 import { GeographicSearchIndex } from "../lib/maps/index.ts";
 import { FIXTURE_MAP_RECORDS } from "../lib/maps/fixtures.ts";
@@ -16,6 +18,10 @@ import {
   mapRecordFromPublicKnowledge,
   PublicKnowledgeMapProvider,
 } from "../lib/maps/providers.ts";
+import {
+  parseSearchBounds,
+  serializeSearchBounds,
+} from "../lib/maps/url-state.ts";
 
 const publicResult = (overrides = {}) => ({
   publicationId: "publication-1",
@@ -90,6 +96,12 @@ test("clustering keeps nearby antimeridian points in one cluster", () => {
   assert.ok(
     Math.abs(Math.abs(clusters[0].coordinate.longitude) - 180) < 0.01,
   );
+  const fitCoordinates = clusterFitCoordinates(clusters);
+  const longitudes = fitCoordinates.map(
+    (coordinate) => coordinate.longitude,
+  );
+  assert.ok(Math.max(...longitudes) - Math.min(...longitudes) < 0.1);
+  assert.equal(selectedClusterId(clusters, left.id), clusters[0].id);
 });
 
 test("map filtering obeys category, administrative area, radius and bbox", () => {
@@ -178,6 +190,46 @@ test("public result conversion only promotes explicitly public map coordinates",
   );
   assert.equal(privateRecord.location.visibility, "private");
   assert.equal(privateRecord.location.coordinate, undefined);
+
+  const preciseRecord = mapRecordFromPublicKnowledge(
+    publicResult({
+      structuredData: {
+        ...publicResult().structuredData,
+        geo: {
+          ...publicResult().structuredData.geo,
+          publicVisibility: "public",
+          publicPrecision: "precise",
+        },
+      },
+    }),
+  );
+  assert.equal(preciseRecord.location.precision, "precise");
+
+  for (const publicVisibility of ["private", "unknown"]) {
+    const hiddenRecord = mapRecordFromPublicKnowledge(
+      publicResult({
+        structuredData: {
+          ...publicResult().structuredData,
+          geo: {
+            ...publicResult().structuredData.geo,
+            publicVisibility,
+            publicPrecision: "precise",
+          },
+        },
+      }),
+    );
+    assert.equal(hiddenRecord.location.coordinate, undefined);
+  }
+
+  const genericRecord = mapRecordFromPublicKnowledge(
+    publicResult({
+      structuredData: {
+        ...publicResult().structuredData,
+        "@type": "Service",
+      },
+    }),
+  );
+  assert.equal(genericRecord, undefined);
 });
 
 test("public Search provider forwards authorized geographic filters", async () => {
@@ -209,13 +261,135 @@ test("public Search provider forwards authorized geographic filters", async () =
     url.pathname,
     "/api/knowledge/v1/public/knowledge/search",
   );
-  assert.equal(url.searchParams.get("kind"), null);
+  assert.equal(url.searchParams.get("kind"), "business");
   assert.equal(url.searchParams.get("serviceType"), "pump");
   assert.equal(url.searchParams.get("areaServed"), "Laksam");
   assert.equal(url.searchParams.get("lat"), "23.2427");
   assert.equal(url.searchParams.get("lon"), "91.1195");
   assert.equal(url.searchParams.get("radiusKm"), "25");
   assert.equal(url.searchParams.get("cursor"), "cursor-2");
+});
+
+test("distance Search collects all pages before global ordering", async () => {
+  const distant = publicResult({
+    publicationId: "publication-distant",
+    structuredData: {
+      ...publicResult().structuredData,
+      geo: {
+        ...publicResult().structuredData.geo,
+        latitude: 23.9,
+        longitude: 91.4,
+      },
+    },
+    citation: {
+      ...publicResult().citation,
+      publicationId: "publication-distant",
+    },
+    selection: {
+      ...publicResult().selection,
+      publicationId: "publication-distant",
+    },
+  });
+  const nearby = publicResult({
+    publicationId: "publication-nearby",
+    structuredData: {
+      ...publicResult().structuredData,
+      geo: {
+        ...publicResult().structuredData.geo,
+        latitude: 23.2428,
+        longitude: 91.1196,
+      },
+    },
+    citation: {
+      ...publicResult().citation,
+      publicationId: "publication-nearby",
+    },
+    selection: {
+      ...publicResult().selection,
+      publicationId: "publication-nearby",
+    },
+  });
+  const requests = [];
+  const provider = new PublicKnowledgeMapProvider(async (input) => {
+    const url = new URL(String(input), "https://obarito.test");
+    requests.push(url);
+    return new Response(
+      JSON.stringify(
+        url.searchParams.has("cursor")
+          ? { items: [nearby], nextCursor: null }
+          : { items: [distant], nextCursor: "cursor-2" },
+      ),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  });
+  const response = await provider.search({
+    query: "pump",
+    language: "en",
+    center: { latitude: 23.2427, longitude: 91.1195 },
+    sort: "distance",
+    limit: 50,
+  });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].searchParams.get("cursor"), "cursor-2");
+  assert.deepEqual(
+    response.records.map((record) => record.id),
+    ["publication-nearby", "publication-distant"],
+  );
+  assert.equal(response.nextCursor, null);
+});
+
+test("search bounds survive URL restore and pagination requests", async () => {
+  const bounds = {
+    west: 179.9,
+    south: -1,
+    east: -179.9,
+    north: 1,
+  };
+  const restored = parseSearchBounds(serializeSearchBounds(bounds));
+  assert.deepEqual(restored, bounds);
+  const requests = [];
+  const provider = new PublicKnowledgeMapProvider(async (input) => {
+    requests.push(new URL(String(input), "https://obarito.test"));
+    return new Response(
+      JSON.stringify({ items: [], nextCursor: null }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  });
+  await provider.search({
+    query: "pump",
+    language: "en",
+    bbox: restored,
+    cursor: "cursor-2",
+    sort: "relevance",
+    limit: 50,
+  });
+  assert.equal(requests[0].searchParams.get("cursor"), "cursor-2");
+});
+
+test("non-LocalBusiness Search results are rejected from the map", async () => {
+  const provider = new PublicKnowledgeMapProvider(async () =>
+    new Response(
+      JSON.stringify({
+        items: [
+          publicResult({
+            structuredData: {
+              ...publicResult().structuredData,
+              "@type": "Service",
+            },
+          }),
+        ],
+        nextCursor: null,
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ),
+  );
+  const response = await provider.search({
+    query: "service",
+    language: "en",
+    sort: "relevance",
+    limit: 50,
+  });
+  assert.equal(response.records.length, 0);
 });
 
 test("business verification remains independent from location precision", () => {

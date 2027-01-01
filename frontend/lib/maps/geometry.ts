@@ -15,7 +15,7 @@ export const isGeoCoordinate = (value: GeoCoordinate) =>
   value.longitude >= -180 &&
   value.longitude <= 180;
 
-const wrapLongitude = (longitude: number) =>
+export const wrapLongitude = (longitude: number) =>
   ((((longitude + 180) % 360) + 360) % 360) - 180;
 
 export const distanceKm = (from: GeoCoordinate, to: GeoCoordinate) => {
@@ -192,6 +192,37 @@ export type MapCluster = {
   coordinate: GeoCoordinate;
   records: MapSearchRecord[];
 };
+
+export const selectedClusterId = (
+  clusters: readonly MapCluster[],
+  selectedRecordId: string | null,
+) =>
+  selectedRecordId
+    ? clusters.find((cluster) =>
+        cluster.records.some((record) => record.id === selectedRecordId),
+      )?.id
+    : undefined;
+
+const unwrapLongitude = (longitude: number, reference: number) =>
+  reference + wrapLongitude(longitude - reference);
+
+export const clusterFitCoordinates = (clusters: readonly MapCluster[]) =>
+  clusters.flatMap((cluster) =>
+    cluster.records.flatMap((record) => {
+      const coordinate = record.location.coordinate;
+      return coordinate
+        ? [
+            {
+              latitude: coordinate.latitude,
+              longitude: unwrapLongitude(
+                coordinate.longitude,
+                cluster.coordinate.longitude,
+              ),
+            },
+          ]
+        : [];
+    }),
+  );
 
 export const clusterMapRecords = (
   records: readonly MapSearchRecord[],

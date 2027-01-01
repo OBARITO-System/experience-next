@@ -9,7 +9,12 @@ import type {
   Marker,
 } from "leaflet";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { clusterMapRecords } from "@/lib/maps/geometry";
+import {
+  clusterFitCoordinates,
+  clusterMapRecords,
+  selectedClusterId,
+  wrapLongitude,
+} from "@/lib/maps/geometry";
 import type {
   GeoBoundingBox,
   GeoCoordinate,
@@ -42,8 +47,8 @@ const toBoundingBox = (map: LeafletMap): GeoBoundingBox => {
   return {
     north: bounds.getNorth(),
     south: bounds.getSouth(),
-    east: bounds.getEast(),
-    west: bounds.getWest(),
+    east: wrapLongitude(bounds.getEast()),
+    west: wrapLongitude(bounds.getWest()),
   };
 };
 
@@ -153,6 +158,7 @@ export function MapCanvas({
     const layer = leaflet.layerGroup().addTo(map);
     markersRef.current = layer;
     const clusters = clusterMapRecords(records, zoom);
+    const activeClusterId = selectedClusterId(clusters, selectedId);
     for (const record of records) {
       if (
         !record.location.coordinate ||
@@ -175,8 +181,7 @@ export function MapCanvas({
     for (const cluster of clusters) {
       const count = cluster.records.length;
       const selected =
-        cluster.records.length === 1 &&
-        cluster.records[0]?.id === selectedId;
+        cluster.id === activeClusterId;
       const marker = leaflet
         .marker(leafletCoordinate(cluster.coordinate), {
           keyboard: count === 1,
@@ -206,20 +211,14 @@ export function MapCanvas({
       marker
         .getElement()
         ?.setAttribute("data-selected", selected ? "true" : "false");
-      if (count > 1) markerIndexRef.current.set(cluster.id, marker);
-      else {
-        const record = cluster.records[0];
-        if (record) markerIndexRef.current.set(record.id, marker);
+      for (const record of cluster.records) {
+        markerIndexRef.current.set(record.id, marker);
       }
     }
 
     if (fitToResults && clusters.length) {
-      const coordinates = clusters.flatMap((cluster) =>
-        cluster.records.flatMap((record) =>
-          record.location.coordinate
-            ? [leafletCoordinate(record.location.coordinate)]
-            : [],
-        ),
+      const coordinates = clusterFitCoordinates(clusters).map(
+        leafletCoordinate,
       );
       if (coordinates.length === 1) {
         map.setView(coordinates[0]!, 13);
@@ -238,10 +237,16 @@ export function MapCanvas({
 
   useEffect(() => {
     if (!ready) return;
-    for (const [id, marker] of markerIndexRef.current) {
+    for (const marker of new Set(markerIndexRef.current.values())) {
       marker
         .getElement()
-        ?.setAttribute("data-selected", id === selectedId ? "true" : "false");
+        ?.setAttribute("data-selected", "false");
+    }
+    if (selectedId) {
+      markerIndexRef.current
+        .get(selectedId)
+        ?.getElement()
+        ?.setAttribute("data-selected", "true");
     }
     const record = records.find((candidate) => candidate.id === selectedId);
     if (record?.location.coordinate) {

@@ -53,11 +53,14 @@ can supply those providers behind the isolated interfaces in `lib/maps`;
 straight-line distance is never presented as travel distance or ETA.
 
 Map points are created only from the bounded public `geo` value returned with a
-reviewed profile. Approximate, region, remote, multiple-coverage, and private
-locations remain distinct; private coordinates are not included in public
-results. Business verification and location accuracy are displayed as separate
-facts. Business registration drafts are restored for the current browser
-session without writing private draft content to long-term local storage.
+reviewed `LocalBusiness` profile. The optional additive
+`geo.publicVisibility` and `geo.publicPrecision` fields identify an explicitly
+public precise point; legacy public points remain approximate, while private or
+unknown visibility is not mapped. Approximate, region, remote,
+multiple-coverage, and private locations remain distinct. Business verification
+and location accuracy are displayed as separate facts. Business registration
+drafts are restored for the current browser session without writing private
+draft content to long-term local storage.
 
 ## Key files
 

@@ -11,6 +11,8 @@ test("maps route uses the public Search provider without inference", async () =>
   assert.match(page, /fixtureMapSearchProvider/);
   assert.match(page, /Search visible map area/);
   assert.match(page, /Accessible map results/);
+  assert.match(page, /searchBounds/);
+  assert.match(page, /cursor: nextCursor/);
   assert.doesNotMatch(page, /\/api\/chat|generative|inference/i);
 });
 
@@ -27,6 +29,9 @@ test("map canvas is interactive, keyboard-enabled and has an accessible list fal
   assert.match(canvas, /keyboard: true/);
   assert.match(canvas, /Restore center/);
   assert.match(canvas, /clusterMapRecords/);
+  assert.match(canvas, /selectedClusterId/);
+  assert.match(canvas, /clusterFitCoordinates/);
+  assert.match(canvas, /new Set\(markerIndexRef\.current\.values\(\)\)/);
   assert.match(page, /aria-label="Accessible map results"/);
   assert.match(page, /requestAnimationFrame/);
 });

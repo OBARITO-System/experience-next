@@ -17,6 +17,10 @@ import type {
   MapSearchSort,
 } from "@/lib/maps/model";
 import { PublicKnowledgeMapProvider } from "@/lib/maps/providers";
+import {
+  parseSearchBounds,
+  serializeSearchBounds,
+} from "@/lib/maps/url-state";
 
 const DEFAULT_CENTER: GeoCoordinate = {
   latitude: 23.35,
@@ -98,6 +102,7 @@ const readInitialState = () => {
         params.get("sort") === "distance" ? "distance" : "relevance",
     } satisfies SearchValues,
     selectedId: params.get("selected"),
+    searchBounds: parseSearchBounds(params.get("searchBounds")),
     view: hasMapView
       ? {
           center: { latitude: mapLatitude, longitude: mapLongitude },
@@ -295,7 +300,10 @@ export function MapsPage() {
     center: DEFAULT_CENTER,
     zoom: DEFAULT_ZOOM,
   });
-  const [bounds, setBounds] = useState<GeoBoundingBox | null>(null);
+  const [displayBounds, setDisplayBounds] =
+    useState<GeoBoundingBox | null>(null);
+  const [searchBounds, setSearchBounds] =
+    useState<GeoBoundingBox | null>(null);
   const [fitToResults, setFitToResults] = useState(true);
   const [demo, setDemo] = useState(false);
   const [source, setSource] = useState<MapSearchResponse["source"]>(
@@ -307,14 +315,27 @@ export function MapsPage() {
   const [initialized, setInitialized] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const indexRef = useRef(new GeographicSearchIndex());
-  const latestRef = useRef({ values, selectedId, view, demo });
-  latestRef.current = { values, selectedId, view, demo };
+  const latestRef = useRef({
+    values,
+    selectedId,
+    view,
+    demo,
+    searchBounds,
+  });
+  latestRef.current = {
+    values,
+    selectedId,
+    view,
+    demo,
+    searchBounds,
+  };
 
   const writeUrl = (
     searchValues: SearchValues,
     selected: string | null,
     mapView: MapView,
     fixtureMode: boolean,
+    requestedBounds: GeoBoundingBox | null,
   ) => {
     const params = new URLSearchParams();
     if (fixtureMode) params.set("demo", "1");
@@ -329,6 +350,9 @@ export function MapsPage() {
     if (searchValues.radiusKm) params.set("radiusKm", searchValues.radiusKm);
     if (searchValues.sort !== "relevance") params.set("sort", searchValues.sort);
     if (selected) params.set("selected", selected);
+    if (requestedBounds) {
+      params.set("searchBounds", serializeSearchBounds(requestedBounds));
+    }
     params.set("mapLat", mapView.center.latitude.toFixed(5));
     params.set("mapLng", mapView.center.longitude.toFixed(5));
     params.set("zoom", String(Math.round(mapView.zoom)));
@@ -338,13 +362,13 @@ export function MapsPage() {
   const search = async (
     searchValues: SearchValues,
     options: {
-      useBounds?: boolean;
       fixtureMode?: boolean;
       preserveView?: boolean;
       selectedId?: string | null;
       mapView?: MapView;
       cursor?: string;
       append?: boolean;
+      searchBounds?: GeoBoundingBox | null;
     } = {},
   ) => {
     if (!searchValues.query.trim()) return;
@@ -365,7 +389,7 @@ export function MapsPage() {
         ? { latitude, longitude }
         : undefined;
     const radiusKm = readNumber(searchValues.radiusKm);
-    const requestedBbox = options.useBounds && bounds ? bounds : undefined;
+    const requestedBbox = options.searchBounds ?? null;
     const bboxRadius = requestedBbox
       ? radiusForBoundingBox(requestedBbox)
       : undefined;
@@ -410,6 +434,7 @@ export function MapsPage() {
       setRecords(visibleRecords);
       setNextCursor(response.nextCursor);
       setSource(response.source);
+      setSearchBounds(requestedBbox);
       setFitToResults(!options.preserveView && !options.append);
       const nextView = options.mapView ?? view;
       const previousSelected = options.selectedId ?? selectedId;
@@ -423,6 +448,7 @@ export function MapsPage() {
         nextSelected,
         nextView,
         options.fixtureMode ?? demo,
+        requestedBbox,
       );
     } catch (caught) {
       if (!controller.signal.aborted) {
@@ -442,6 +468,7 @@ export function MapsPage() {
     setValues(initial.values);
     setSelectedId(initial.selectedId);
     setView(initial.view);
+    setSearchBounds(initial.searchBounds ?? null);
     setFitToResults(!initial.restoredView);
     setDemo(initial.demo);
     setInitialized(true);
@@ -451,6 +478,7 @@ export function MapsPage() {
         preserveView: initial.restoredView,
         selectedId: initial.selectedId,
         mapView: initial.view,
+        searchBounds: initial.searchBounds ?? null,
       });
     }
     return () => abortRef.current?.abort();
@@ -470,7 +498,7 @@ export function MapsPage() {
 
   const selectRecord = (id: string) => {
     setSelectedId(id);
-    writeUrl(values, id, view, demo);
+    writeUrl(values, id, view, demo, searchBounds);
     window.requestAnimationFrame(() =>
       document
         .getElementById(`result-${id}`)
@@ -480,10 +508,16 @@ export function MapsPage() {
 
   const updateView = (nextView: MapView, nextBounds: GeoBoundingBox) => {
     setView(nextView);
-    setBounds(nextBounds);
+    setDisplayBounds(nextBounds);
     setFitToResults(false);
     const current = latestRef.current;
-    writeUrl(current.values, current.selectedId, nextView, current.demo);
+    writeUrl(
+      current.values,
+      current.selectedId,
+      nextView,
+      current.demo,
+      current.searchBounds,
+    );
   };
 
   const setSearchCenterToView = () => {
@@ -494,7 +528,7 @@ export function MapsPage() {
       sort: "distance" as const,
     };
     setValues(nextValues);
-    writeUrl(nextValues, selectedId, view, demo);
+    writeUrl(nextValues, selectedId, view, demo, searchBounds);
   };
 
   return (
@@ -692,8 +726,10 @@ export function MapsPage() {
             </button>
             <button
               type="button"
-              onClick={() => void search(values, { useBounds: true })}
-              disabled={loading || !bounds}
+              onClick={() =>
+                void search(values, { searchBounds: displayBounds })
+              }
+              disabled={loading || !displayBounds}
               className="min-h-11 rounded-xl border border-[#b9c9bd] bg-white px-4 py-2 text-sm font-semibold text-[#176b4b] hover:bg-[#f4faf6] disabled:cursor-not-allowed disabled:opacity-50"
             >
               Search visible map area
@@ -778,7 +814,7 @@ export function MapsPage() {
                 record={selectedRecord}
                 onClose={() => {
                   setSelectedId(null);
-                  writeUrl(values, null, view, demo);
+                  writeUrl(values, null, view, demo, searchBounds);
                 }}
               />
             ) : null}
@@ -816,6 +852,7 @@ export function MapsPage() {
                       cursor: nextCursor,
                       append: true,
                       preserveView: true,
+                      searchBounds,
                     })
                   }
                 >
