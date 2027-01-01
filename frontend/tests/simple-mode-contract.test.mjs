@@ -14,7 +14,7 @@ test("Simple Mode renders only the brand, voice control and conversation surface
 
   const simpleMode = assistant.slice(simpleStart, conversationStart);
   assert.match(simpleMode, /\{brand\}/);
-  assert.match(simpleMode, /<VoiceControl \/>/);
+  assert.match(simpleMode, /<VoiceControl hideIdle \/>/);
   assert.match(simpleMode, /<Thread simple assistantName=\{assistantName\} \/>/);
   assert.doesNotMatch(
     simpleMode,
@@ -37,7 +37,7 @@ test("Simple composer does not expose attachment, drop, or suggestion controls",
 
   assert.match(thread, /data-simple-mode=\{simple \? "true" : undefined\}/);
   assert.match(thread, /\{!simple && <ComposerAttachments \/>\}/);
-  assert.match(thread, /\{!simple && <ComposerAddAttachment \/>\}/);
+  assert.match(thread, /\{!simple && <ComposerAction \/>\}/);
   assert.match(thread, /\{!simple && \(/);
   assert.match(
     thread,

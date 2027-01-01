@@ -279,3 +279,210 @@ test("scoped persistence rejects private paths, secrets, cross-account records, 
   );
 });
 
+test("failed execution retries with the same idempotency key", async () => {
+  const {
+    beginTaskDraftExecution,
+    confirmTaskDraft,
+    createTaskDraft,
+    retryTaskDraftExecution,
+    settleTaskDraftExecution,
+  } = await import("../lib/task-draft.ts");
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "create-workspace-task",
+      values: {
+        taskTitle: "Review request",
+        taskDetails: "Inspect the task.",
+        projectReference: "project-1",
+      },
+    }),
+  );
+  const executing = beginTaskDraftExecution(
+    confirmed,
+    confirmed.confirmation.id,
+  );
+  const failed = settleTaskDraftExecution(executing, executing.execution.id, {
+    status: "failed",
+    error: "Service unavailable.",
+  });
+  const retried = retryTaskDraftExecution(failed);
+
+  assert.equal(retried.execution.id, executing.execution.id);
+  assert.equal(
+    retried.execution.idempotencyKey,
+    executing.execution.idempotencyKey,
+  );
+  assert.equal(retried.state, "executing");
+});
+
+test("scope isolation keeps owner, organization, and workspace indexes distinct", async () => {
+  const {
+    activeTaskDraft,
+    createTaskDraft,
+    listTaskDrafts,
+    saveTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  const base = createTaskDraft({
+    owner,
+    action: "register-business",
+  });
+  const scoped = createTaskDraft({
+    owner,
+    action: "register-business",
+    activeOrganizationId: "organization-1",
+    activeWorkspaceId: "workspace-1",
+  });
+  saveTaskDraft(base, storage);
+  saveTaskDraft(scoped, storage);
+
+  assert.equal(activeTaskDraft(owner, undefined, {}, storage).id, base.id);
+  assert.equal(
+    activeTaskDraft(
+      owner,
+      undefined,
+      {
+        activeOrganizationId: "organization-1",
+        activeWorkspaceId: "workspace-1",
+      },
+      storage,
+    ).id,
+    scoped.id,
+  );
+  assert.equal(
+    activeTaskDraft(
+      owner,
+      undefined,
+      { activeOrganizationId: "organization-2" },
+      storage,
+    ),
+    undefined,
+  );
+  assert.deepEqual(listTaskDrafts(owner, {}, storage).map((item) => item.id), [
+    base.id,
+  ]);
+});
+
+test("payload mutations invalidate confirmation and terminal operations reject edits", async () => {
+  const {
+    addTaskDraftSources,
+    beginTaskDraftExecution,
+    cancelTaskDraft,
+    confirmTaskDraft,
+    createTaskDraft,
+    pauseTaskDraft,
+    updateTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const complete = createTaskDraft({
+    owner,
+    action: "register-business",
+    values: {
+      businessName: "Rahman Electrical",
+      contactName: "Rahman",
+      serviceType: "Electrical services",
+      serviceArea: "Laksam",
+    },
+  });
+  const confirmed = confirmTaskDraft(complete);
+  const changed = addTaskDraftSources(confirmed, [
+    { id: "record-1", kind: "record" },
+  ]);
+  assert.equal(changed.state, "ready");
+  assert.equal(changed.confirmation, undefined);
+  assert.throws(
+    () =>
+      beginTaskDraftExecution(
+        changed,
+        confirmed.confirmation.id,
+      ),
+    /stale/,
+  );
+
+  const reconfirmed = confirmTaskDraft(changed);
+  const executing = beginTaskDraftExecution(
+    reconfirmed,
+    reconfirmed.confirmation.id,
+  );
+  assert.throws(
+    () => updateTaskDraft(executing, { serviceArea: "Dhaka" }),
+    /cannot be edited/i,
+  );
+  assert.throws(() => pauseTaskDraft(executing), /cannot be paused/i);
+  assert.throws(() => cancelTaskDraft(executing), /already dispatched/i);
+});
+
+test("draft content rejects local paths and credential-like source metadata", async () => {
+  const {
+    createTaskDraft,
+    updateTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const draft = createTaskDraft({
+    owner,
+    action: "register-business",
+  });
+  assert.throws(
+    () => updateTaskDraft(draft, { notes: "Open C:\\Users\\work\\private.txt" }),
+    /credentials and recovery secrets/i,
+  );
+  assert.throws(
+    () =>
+      createTaskDraft({
+        owner,
+        action: "register-business",
+        sourceRefs: [
+          {
+            id: "document-2",
+            kind: "document",
+            title: "\\\\server\\private\\request.pdf",
+          },
+        ],
+      }),
+    /source reference/i,
+  );
+});
+
+test("completed conversational mutations remain immutable child requests", async () => {
+  const {
+    beginTaskDraftExecution,
+    confirmTaskDraft,
+    createTaskDraft,
+    processConversationDraftInput,
+    saveTaskDraft,
+    settleTaskDraftExecution,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "create-workspace-task",
+      values: {
+        taskTitle: "Review request",
+        taskDetails: "Inspect the request.",
+        projectReference: "project-1",
+      },
+    }),
+  );
+  const executing = beginTaskDraftExecution(
+    confirmed,
+    confirmed.confirmation.id,
+  );
+  const completed = settleTaskDraftExecution(executing, executing.execution.id, {
+    status: "completed",
+    receiptId: "receipt-child-1",
+  });
+  saveTaskDraft(completed, storage);
+
+  const result = processConversationDraftInput(
+    "amend completed record",
+    owner,
+    "message-amend",
+    {},
+    storage,
+  );
+  assert.equal(result.handled, true);
+  assert.equal(result.draft.parentExecutionId, executing.execution.id);
+  assert.equal(result.draft.completionAction, "amend");
+  assert.notEqual(result.draft.id, completed.id);
+});
+

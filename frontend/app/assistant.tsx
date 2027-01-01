@@ -59,6 +59,14 @@ import {
 import { LiveKitVoiceAdapter } from "@/lib/livekit-voice-adapter";
 import { requestLiveKitCredentials } from "@/lib/voice-credentials";
 import {
+  configureTaskDraftOwner,
+  currentTaskDraftOwner,
+  currentTaskDraftScope,
+  draftOwnerFromUser,
+} from "@/lib/task-draft-owner";
+import { executeTaskDraftService } from "@/lib/task-draft-service";
+import { processConversationDraftInput } from "@/lib/task-draft";
+import {
   useEffect,
   useMemo,
   useState,
@@ -156,6 +164,93 @@ const obaritoAdapter: ChatModelAdapter = {
       recentUser?.content
         .map((part) => (part.type === "text" ? part.text : ""))
         .join("") ?? "";
+    if (/\b(?:switch|return|go|back) to simple mode\b/i.test(recentText)) {
+      window.dispatchEvent(
+        new CustomEvent("obarito-presentation-request", {
+          detail: "simple",
+        }),
+      );
+      yield {
+        content: [
+          {
+            type: "text",
+            text: "Simple Mode is open. Your draft and conversation are preserved.",
+          },
+        ],
+      };
+      return;
+    }
+    if (
+      /\b(?:open|switch to|use|show)(?: the)?(?: full)? conversation mode\b/i.test(
+        recentText,
+      )
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("obarito-presentation-request", {
+          detail: "conversation",
+        }),
+      );
+      yield {
+        content: [{ type: "text", text: "Conversation Mode is open." }],
+      };
+      return;
+    }
+    if (
+      window.localStorage.getItem("obarito-presentation") !== "conversation"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("obarito-presentation-request", {
+          detail: "conversation",
+        }),
+      );
+    }
+    try {
+      const draftResult = processConversationDraftInput(
+        recentText,
+        currentTaskDraftOwner(),
+        recentUser?.id,
+        currentTaskDraftScope(),
+      );
+      if (draftResult.handled && draftResult.draft) {
+        let response = draftResult.message;
+        if (draftResult.execute) {
+          const settled = await executeTaskDraftService(draftResult.draft, {
+            signal: abortSignal,
+          });
+          if (settled.state === "completed") {
+            response = `The authorized service returned receipt \`${settled.execution?.receiptId}\`.`;
+          } else if (settled.state === "failed") {
+            response = `The service did not execute the request. ${settled.execution?.error ?? "No receipt was returned."} Your confirmed draft is retained; retry uses the same idempotency key.`;
+          } else {
+            response =
+              "The authorized service accepted the request for processing. No completed receipt has been returned yet.";
+          }
+        }
+        yield {
+          content: [{ type: "text", text: response }],
+        };
+        return;
+      }
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes("draft") ||
+          error.message.includes("credential") ||
+          error.message.includes("confirmation") ||
+          error.message.includes("stale"))
+      ) {
+        yield {
+          content: [
+            {
+              type: "text",
+              text: `The request was not changed. ${error.message}`,
+            },
+          ],
+        };
+        return;
+      }
+      throw error;
+    }
     const nameMatch = recentText.match(
       /\b(?:call yourself|your name is|assistant name is|change your name to)\s+([A-Za-z][A-Za-z0-9 -]{0,31})[.!?]*$/i,
     );
@@ -570,7 +665,7 @@ const createConversationThreadListAdapter = (
 
 type Presentation = "simple" | "conversation";
 
-const VoiceControl: FC = () => {
+const VoiceControl: FC<{ hideIdle?: boolean }> = ({ hideIdle = false }) => {
   const aui = useAui();
   const voice = useVoiceState();
   const { connect, disconnect, mute, unmute } = useVoiceControls();
@@ -609,6 +704,7 @@ const VoiceControl: FC = () => {
         : "Voice";
 
   if (!isStarting && !isRunning) {
+    if (hideIdle) return null;
     return (
       <>
         <button
@@ -2959,10 +3055,14 @@ export const Assistant = () => {
 
   const loadAccount = async () => {
     const response = await fetch(apiUrl("/api/chat"));
-    if (!response.ok) return;
+    if (!response.ok) {
+      configureTaskDraftOwner(draftOwnerFromUser(undefined));
+      return;
+    }
     const body = (await response.json()) as {
       user?: { name?: unknown; obaritoKind?: unknown } | null;
     };
+    configureTaskDraftOwner(draftOwnerFromUser(body.user));
     setConversationScope(conversationIdentityScope(body.user));
     if (body.user && typeof body.user.name === "string") {
       setAccountName(
@@ -2984,12 +3084,14 @@ export const Assistant = () => {
 
   useEffect(() => {
     let active = true;
+    configureTaskDraftOwner(draftOwnerFromUser(undefined));
     void fetch(apiUrl("/api/chat")).then(async (response) => {
       if (!response.ok || !active) return;
       const body = (await response.json()) as {
         user?: { name?: unknown; obaritoKind?: unknown } | null;
       };
       if (!active) return;
+      configureTaskDraftOwner(draftOwnerFromUser(body.user));
       setConversationScope(conversationIdentityScope(body.user));
       if (body.user && typeof body.user.name === "string") {
         setAccountName(
@@ -3018,6 +3120,23 @@ export const Assistant = () => {
       active = false;
     };
   }, [presentation]);
+
+  useEffect(() => {
+    const listener = (event: Event) => {
+      if (
+        !(event instanceof CustomEvent) ||
+        (event.detail !== "simple" && event.detail !== "conversation")
+      ) {
+        return;
+      }
+      setPresentation(event.detail);
+      window.localStorage.setItem("obarito-presentation", event.detail);
+      if (event.detail === "conversation") void loadHistory();
+    };
+    window.addEventListener("obarito-presentation-request", listener);
+    return () =>
+      window.removeEventListener("obarito-presentation-request", listener);
+  }, [historySearch]);
 
   const brand = (
     <button
@@ -3053,7 +3172,7 @@ export const Assistant = () => {
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_15%,rgba(238,176,195,0.38),transparent_28rem)]" />
           <header className="relative z-10 flex h-16 items-center justify-between px-4 sm:px-7">
             {brand}
-            <VoiceControl />
+            <VoiceControl hideIdle />
           </header>
           <div className="relative h-[calc(100dvh-4rem)] px-3 pb-3 sm:px-6 sm:pb-6">
             <Thread simple assistantName={assistantName} />

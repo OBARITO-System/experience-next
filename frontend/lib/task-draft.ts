@@ -12,6 +12,11 @@ export type DraftOwner = {
   id: string;
 };
 
+export type TaskDraftScope = {
+  activeOrganizationId?: string;
+  activeWorkspaceId?: string;
+};
+
 export type DraftState =
   | "collecting"
   | "clarification"
@@ -60,6 +65,7 @@ export type TaskDraftExecution = {
   operation: string;
   idempotencyKey: string;
   status: "executing" | "completed" | "failed";
+  dispatchStatus: "pending" | "started" | "settled";
   receiptId?: string;
   error?: string;
   result?: Record<string, unknown>;
@@ -325,6 +331,8 @@ const states = new Set<DraftState>([
 ]);
 const sensitiveKey =
   /(?:password|passphrase|secret|token|otp|one[-_ ]?time|recovery|credential|card|cvv|pin|private[_-]?key)/i;
+const privatePath =
+  /(?:[A-Za-z]:[\\/]|\\\\|\/Users\/|\/home\/|file:\/\/|[\\/](?:private|secrets?)[\\/])/i;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -351,24 +359,37 @@ const normalizeOwner = (owner: DraftOwner) => {
 };
 
 const newId = () => {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  return `draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-};
-
-const hash = (value: string) => {
-  let result = 2166136261;
-  for (const character of value) {
-    result ^= character.charCodeAt(0);
-    result = Math.imul(result, 16777619);
+  if (!globalThis.crypto?.randomUUID) {
+    throw new Error("Secure draft identifiers are unavailable.");
   }
-  return (result >>> 0).toString(16).padStart(8, "0");
+  return globalThis.crypto.randomUUID();
 };
 
 export const taskDraftOwnerKey = (owner: DraftOwner) =>
-  `${owner.kind}:${owner.id}`;
+  encodeURIComponent(JSON.stringify([owner.kind, owner.id]));
 
 export const taskDraftStoreKey = (owner: DraftOwner) =>
-  `${TASK_DRAFT_STORE_PREFIX}${hash(taskDraftOwnerKey(owner))}`;
+  `${TASK_DRAFT_STORE_PREFIX}${taskDraftOwnerKey(owner)}`;
+
+export const taskDraftScope = (draft: Pick<
+  TaskDraft,
+  "activeOrganizationId" | "activeWorkspaceId"
+>) => ({
+  ...(draft.activeOrganizationId
+    ? { activeOrganizationId: draft.activeOrganizationId }
+    : {}),
+  ...(draft.activeWorkspaceId
+    ? { activeWorkspaceId: draft.activeWorkspaceId }
+    : {}),
+});
+
+export const taskDraftScopeKey = (scope: TaskDraftScope = {}) =>
+  encodeURIComponent(
+    JSON.stringify([
+      scope.activeOrganizationId ?? null,
+      scope.activeWorkspaceId ?? null,
+    ]),
+  );
 
 export const getTaskDraftDefinition = (action: string) =>
   definitions[action];
@@ -394,6 +415,12 @@ export const createTaskDraft = ({
 }): TaskDraft => {
   const definition = getTaskDraftDefinition(action);
   if (!definition) throw new Error("The requested draft action is unavailable.");
+  if (
+    (activeOrganizationId !== undefined && !boundedId(activeOrganizationId)) ||
+    (activeWorkspaceId !== undefined && !boundedId(activeWorkspaceId))
+  ) {
+    throw new Error("The draft scope is invalid.");
+  }
   const initialValues = {
     recipient: definition.recipient,
     ...validateDraftValues(definition, values),
@@ -436,7 +463,11 @@ const validateDraftValues = (
     if (!fields.has(key)) {
       throw new Error(`The field "${key}" is not supported by this draft.`);
     }
-    if (sensitiveKey.test(key) || sensitiveKey.test(value)) {
+    if (
+      sensitiveKey.test(key) ||
+      sensitiveKey.test(value) ||
+      privatePath.test(value)
+    ) {
       throw new Error("Credentials and recovery secrets cannot be stored in a draft.");
     }
     if (!boundedText(value)) {
@@ -453,6 +484,8 @@ const validateSourceRefs = (values: DraftSourceRef[]) =>
       !boundedId(source.id) ||
       !["conversation", "document", "file", "record", "url"].includes(source.kind) ||
       (source.title !== undefined && !boundedText(source.title, 512)) ||
+      (source.title !== undefined &&
+        (sensitiveKey.test(source.title) || privatePath.test(source.title))) ||
       (source.page !== undefined &&
         (!Number.isInteger(source.page) || source.page < 1))
     ) {
@@ -534,7 +567,12 @@ export const updateTaskDraft = (
   reason = "manual edit",
   now = new Date(),
 ) => {
-  if (!draft.permissions.canEdit || draft.state === "completed" || draft.state === "cancelled") {
+  if (
+    !draft.permissions.canEdit ||
+    draft.state === "completed" ||
+    draft.state === "cancelled" ||
+    draft.state === "executing"
+  ) {
     throw new Error("This draft cannot be edited.");
   }
   const definition = getTaskDraftDefinition(draft.intendedAction);
@@ -573,6 +611,9 @@ export const addTaskDraftSources = (
   sources: DraftSourceRef[],
   now = new Date(),
 ) => {
+  if (!draft.permissions.canEdit || draft.state === "executing") {
+    throw new Error("This draft cannot accept source references.");
+  }
   const additions = validateSourceRefs(sources);
   const seen = new Set(draft.sourceRefs.map((source) => source.id));
   const next = additions.filter((source) => !seen.has(source.id));
@@ -582,6 +623,49 @@ export const addTaskDraftSources = (
     "source reference added",
     {
       sourceRefs: [...draft.sourceRefs, ...next],
+      state: "collecting",
+      confirmation: undefined,
+    },
+    now,
+  );
+};
+
+export const setTaskDraftScope = (
+  draft: TaskDraft,
+  scope: {
+    activeOrganizationId?: string;
+    activeWorkspaceId?: string;
+  },
+  now = new Date(),
+) => {
+  if (!draft.permissions.canEdit || draft.state === "executing") {
+    throw new Error("This draft cannot change scope.");
+  }
+  if (
+    (scope.activeOrganizationId !== undefined &&
+      !boundedId(scope.activeOrganizationId)) ||
+    (scope.activeWorkspaceId !== undefined &&
+      !boundedId(scope.activeWorkspaceId))
+  ) {
+    throw new Error("The selected scope is invalid.");
+  }
+  if (
+    scope.activeOrganizationId === draft.activeOrganizationId &&
+    scope.activeWorkspaceId === draft.activeWorkspaceId
+  ) {
+    return draft;
+  }
+  return withRevision(
+    draft,
+    "active scope changed",
+    {
+      ...(scope.activeOrganizationId !== undefined
+        ? { activeOrganizationId: scope.activeOrganizationId }
+        : {}),
+      ...(scope.activeWorkspaceId !== undefined
+        ? { activeWorkspaceId: scope.activeWorkspaceId }
+        : {}),
+      state: "collecting",
       confirmation: undefined,
     },
     now,
@@ -686,7 +770,10 @@ export const applyTaskDraftInput = (
   messageId = newId(),
   now = new Date(),
 ) => {
-  if (sensitiveKey.test(text)) {
+  if (!draft.permissions.canEdit || draft.state === "executing") {
+    throw new Error("This draft cannot accept new values.");
+  }
+  if (sensitiveKey.test(text) || privatePath.test(text)) {
     throw new Error(
       "Credentials, OTP codes, recovery secrets, and authentication material are never collected in drafts.",
     );
@@ -743,6 +830,7 @@ export const applyTaskDraftInput = (
       values: { ...working.values, ...accepted },
       uncertain: [...uncertain],
       inputs,
+      state: working.state === "confirmation" ? "collecting" : working.state,
       confirmation: undefined,
     },
     now,
@@ -753,7 +841,7 @@ export const applyTaskDraftInput = (
 
 const stableStringify = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  if (!isRecord(value)) return JSON.stringify(value);
+  if (!isRecord(value)) return JSON.stringify(value) ?? "undefined";
   return `{${Object.entries(value)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, child]) => `${JSON.stringify(key)}:${stableStringify(child)}`)
@@ -761,7 +849,7 @@ const stableStringify = (value: unknown): string => {
 };
 
 export const taskDraftFingerprint = (draft: TaskDraft) =>
-  hash(
+  `${draft.id}:${taskDraftOwnerKey(draft.owner)}:${encodeURIComponent(
     stableStringify({
       action: draft.intendedAction,
       owner: taskDraftOwnerKey(draft.owner),
@@ -770,7 +858,7 @@ export const taskDraftFingerprint = (draft: TaskDraft) =>
       values: draft.values,
       sourceRefs: draft.sourceRefs,
     }),
-  );
+  )}`;
 
 export const confirmTaskDraft = (draft: TaskDraft, now = new Date()) => {
   if (!draft.permissions.canConfirm) {
@@ -832,8 +920,9 @@ export const beginTaskDraftExecution = (
       execution: {
         id: operationId,
         operation: definition.operation,
-        idempotencyKey: `obarito-${hash(operationId)}`,
+        idempotencyKey: `obarito-${draft.id}-${draft.confirmation.id}`,
         status: "executing",
+        dispatchStatus: "pending",
       },
       permissions: {
         ...draft.permissions,
@@ -872,6 +961,7 @@ export const settleTaskDraftExecution = (
       execution: {
         ...draft.execution,
         status,
+        dispatchStatus: "settled",
         ...(result.status === "completed"
           ? { receiptId: result.receiptId, result: result.result }
           : {}),
@@ -885,6 +975,50 @@ export const settleTaskDraftExecution = (
   );
 };
 
+export const markTaskDraftExecutionStarted = (
+  draft: TaskDraft,
+  executionId: string,
+  now = new Date(),
+) => {
+  if (
+    draft.execution?.id !== executionId ||
+    draft.execution.dispatchStatus !== "pending"
+  ) {
+    throw new Error("The service operation was already dispatched.");
+  }
+  return withRevision(
+    draft,
+    "execution dispatch started",
+    {
+      execution: {
+        ...draft.execution,
+        dispatchStatus: "started",
+      },
+    },
+    now,
+  );
+};
+
+export const retryTaskDraftExecution = (draft: TaskDraft, now = new Date()) => {
+  if (draft.state !== "failed" || !draft.execution) {
+    throw new Error("Only a failed service operation can be retried.");
+  }
+  return withRevision(
+    draft,
+    "retry authorized execution",
+    {
+      state: "executing",
+      execution: {
+        ...draft.execution,
+        status: "executing",
+        dispatchStatus: "pending",
+        error: undefined,
+      },
+    },
+    now,
+  );
+};
+
 export const pauseTaskDraft = (draft: TaskDraft, now = new Date()) => {
   if (
     draft.state === "paused" ||
@@ -892,6 +1026,11 @@ export const pauseTaskDraft = (draft: TaskDraft, now = new Date()) => {
     draft.state === "cancelled"
   ) {
     return draft;
+  }
+  if (draft.state === "executing" || draft.state === "failed") {
+    throw new Error(
+      "An executing operation cannot be paused; recover the authoritative service status first.",
+    );
   }
   return withRevision(
     draft,
@@ -924,6 +1063,11 @@ export const cancelTaskDraft = (draft: TaskDraft, now = new Date()) => {
     );
   }
   if (draft.state === "cancelled") return draft;
+  if (draft.state === "executing") {
+    throw new Error(
+      "The operation is already dispatched. Its authoritative status cannot be locally cancelled.",
+    );
+  }
   return withRevision(
     draft,
     "cancelled",
@@ -1108,6 +1252,8 @@ export const readTaskDraft = (
         source.kind as string,
       ) ||
       (source.title !== undefined && typeof source.title !== "string") ||
+      (typeof source.title === "string" &&
+        (sensitiveKey.test(source.title) || privatePath.test(source.title))) ||
       (source.page !== undefined && !Number.isInteger(source.page))
     ) {
       return;
@@ -1125,6 +1271,8 @@ export const readTaskDraft = (
       !isRecord(input) ||
       !boundedId(input.messageId) ||
       typeof input.text !== "string" ||
+      sensitiveKey.test(input.text) ||
+      privatePath.test(input.text) ||
       !readStringRecord(input.values)
     ) {
       return;
@@ -1199,7 +1347,10 @@ export const readTaskDraft = (
       typeof candidate.id !== "string" ||
       typeof candidate.operation !== "string" ||
       typeof candidate.idempotencyKey !== "string" ||
-      !["executing", "completed", "failed"].includes(candidate.status as string)
+      !["executing", "completed", "failed"].includes(candidate.status as string) ||
+      !["pending", "started", "settled"].includes(
+        candidate.dispatchStatus as string,
+      )
     ) {
       return;
     }
@@ -1208,6 +1359,8 @@ export const readTaskDraft = (
       operation: candidate.operation,
       idempotencyKey: candidate.idempotencyKey,
       status: candidate.status as TaskDraftExecution["status"],
+      dispatchStatus:
+        candidate.dispatchStatus as TaskDraftExecution["dispatchStatus"],
       ...(typeof candidate.receiptId === "string"
         ? { receiptId: candidate.receiptId }
         : {}),
@@ -1263,7 +1416,7 @@ export const readTaskDraft = (
 export type TaskDraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 type TaskDraftIndex = {
-  activeId?: string;
+  activeByScope: Record<string, string>;
   drafts: TaskDraft[];
 };
 
@@ -1271,52 +1424,85 @@ const readDraftIndex = (
   owner: DraftOwner,
   storage?: TaskDraftStorage,
 ): TaskDraftIndex => {
-  if (!storage) return { drafts: [] };
+  if (!storage) return { activeByScope: {}, drafts: [] };
   const raw = storage.getItem(taskDraftStoreKey(owner));
-  if (!raw) return { drafts: [] };
+  if (!raw) return { activeByScope: {}, drafts: [] };
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (
       !isRecord(parsed) ||
       !Array.isArray(parsed.drafts) ||
-      (parsed.activeId !== undefined && typeof parsed.activeId !== "string")
+      (parsed.activeByScope !== undefined &&
+        !isRecord(parsed.activeByScope))
     ) {
       storage.removeItem(taskDraftStoreKey(owner));
-      return { drafts: [] };
+      return { activeByScope: {}, drafts: [] };
     }
     const drafts = parsed.drafts.flatMap((draft) => {
       const valid = readTaskDraft(draft, owner);
       return valid ? [valid] : [];
     });
-    return {
-      ...(typeof parsed.activeId === "string"
-        ? { activeId: parsed.activeId }
-        : {}),
-      drafts,
-    };
+    const activeByScope: Record<string, string> = {};
+    if (isRecord(parsed.activeByScope)) {
+      for (const [scope, draftId] of Object.entries(parsed.activeByScope)) {
+        if (typeof draftId === "string") activeByScope[scope] = draftId;
+      }
+    }
+    if (
+      typeof parsed.activeId === "string" &&
+      activeByScope[taskDraftScopeKey()] === undefined
+    ) {
+      activeByScope[taskDraftScopeKey()] = parsed.activeId;
+    }
+    return { activeByScope, drafts };
   } catch {
     storage.removeItem(taskDraftStoreKey(owner));
-    return { drafts: [] };
+    return { activeByScope: {}, drafts: [] };
   }
 };
 
-const browserStorage = () =>
-  typeof window === "undefined" ? undefined : window.localStorage;
+const browserStorage = () => {
+  if (typeof window === "undefined") return;
+  try {
+    return window.localStorage;
+  } catch {
+    return;
+  }
+};
 
 export const listTaskDrafts = (
   owner: DraftOwner,
-  storage: TaskDraftStorage | undefined = browserStorage(),
-) => readDraftIndex(owner, storage).drafts;
+  scopeOrStorage: TaskDraftScope | TaskDraftStorage = {},
+  storage?: TaskDraftStorage,
+) => {
+  const resolvedStorage =
+    "getItem" in scopeOrStorage ? scopeOrStorage : (storage ?? browserStorage());
+  const scope = "getItem" in scopeOrStorage ? {} : scopeOrStorage;
+  const scopeKey = taskDraftScopeKey(scope);
+  return readDraftIndex(owner, resolvedStorage).drafts.filter(
+    (draft) => taskDraftScopeKey(taskDraftScope(draft)) === scopeKey,
+  );
+};
 
 export const activeTaskDraft = (
   owner: DraftOwner,
   service?: DraftService,
-  storage: TaskDraftStorage | undefined = browserStorage(),
+  scopeOrStorage: TaskDraftScope | TaskDraftStorage = {},
+  storage?: TaskDraftStorage,
 ) => {
-  const index = readDraftIndex(owner, storage);
-  const byId = index.drafts.find((draft) => draft.id === index.activeId);
+  const resolvedStorage =
+    "getItem" in scopeOrStorage ? scopeOrStorage : (storage ?? browserStorage());
+  const scope = "getItem" in scopeOrStorage ? {} : scopeOrStorage;
+  const scopeKey = taskDraftScopeKey(scope);
+  const index = readDraftIndex(owner, resolvedStorage);
+  const scoped = index.drafts.filter(
+    (draft) => taskDraftScopeKey(taskDraftScope(draft)) === scopeKey,
+  );
+  const byId = scoped.find(
+    (draft) => draft.id === index.activeByScope[scopeKey],
+  );
   if (byId && (!service || byId.service === service)) return byId;
-  return [...index.drafts]
+  return [...scoped]
     .reverse()
     .find((draft) => !service || draft.service === service);
 };
@@ -1325,20 +1511,38 @@ export const saveTaskDraft = (
   draft: TaskDraft,
   storage: TaskDraftStorage | undefined = browserStorage(),
 ) => {
-  if (!storage) return draft;
+  if (!storage) {
+    if (typeof window !== "undefined") {
+      throw new Error(
+        "Draft persistence is unavailable in this browser. The request was not changed.",
+      );
+    }
+    return draft;
+  }
   const valid = readTaskDraft(draft, draft.owner);
   if (!valid) throw new Error("The draft cannot be persisted safely.");
   const index = readDraftIndex(draft.owner, storage);
+  const scopeKey = taskDraftScopeKey(taskDraftScope(valid));
   const drafts = index.drafts.filter(
     (candidate) => candidate.id !== valid.id,
   );
   storage.setItem(
     taskDraftStoreKey(draft.owner),
     JSON.stringify({
-      activeId: valid.id,
+      activeByScope: {
+        ...index.activeByScope,
+        [scopeKey]: valid.id,
+      },
       drafts: [...drafts, valid].slice(-20),
     }),
   );
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("obarito-task-draft-changed", {
+        detail: { draftId: valid.id, owner: valid.owner },
+      }),
+    );
+  }
   return valid;
 };
 
@@ -1349,10 +1553,16 @@ export const clearTaskDraft = (
 ) => {
   if (!storage) return;
   const index = readDraftIndex(owner, storage);
+  const removing = index.drafts.find((draft) => draft.id === draftId);
+  const activeByScope = { ...index.activeByScope };
+  if (removing) {
+    const key = taskDraftScopeKey(taskDraftScope(removing));
+    if (activeByScope[key] === draftId) delete activeByScope[key];
+  }
   storage.setItem(
     taskDraftStoreKey(owner),
     JSON.stringify({
-      ...(index.activeId !== draftId ? { activeId: index.activeId } : {}),
+      activeByScope,
       drafts: index.drafts.filter((draft) => draft.id !== draftId),
     }),
   );
@@ -1392,18 +1602,48 @@ export const processConversationDraftInput = (
   text: string,
   owner: DraftOwner,
   messageId = newId(),
+  scope: TaskDraftScope = {},
   storage: TaskDraftStorage | undefined = browserStorage(),
 ): ConversationDraftResult => {
-  let draft = activeTaskDraft(owner, undefined, storage);
+  let draft = activeTaskDraft(owner, undefined, scope, storage);
   const lower = text.trim().toLowerCase();
   const action = detectDraftAction(text);
+  let completionChange = false;
 
   if (!draft && !action) return { handled: false, message: "" };
+  if (
+    draft?.state === "completed" &&
+    /^(?:amend|change|cancel) (?:the )?completed record\b/i.test(text)
+  ) {
+    draft = createCompletedRecordChange(
+      draft,
+      lower.startsWith("cancel") ? "cancel" : "amend",
+    );
+    completionChange = true;
+  }
   if (action && (!draft || draft.state === "completed" || draft.state === "cancelled")) {
-    draft = createTaskDraft({ owner, action });
+    draft = createTaskDraft({
+      owner,
+      action,
+      ...scope,
+    });
   }
 
   if (!draft) return { handled: false, message: "" };
+  if (
+    (draft.state === "completed" || draft.state === "cancelled") &&
+    !action
+  ) {
+    return { handled: false, message: "" };
+  }
+  if (completionChange) {
+    saveTaskDraft(draft, storage);
+    return {
+      handled: true,
+      message: `${taskDraftReadback(draft)}\n\nThis child request references the immutable completed receipt. Review and confirm it as a separate mutation.`,
+      draft,
+    };
+  }
 
   if (lower === "undo") {
     draft = undoTaskDraft(draft);
@@ -1434,10 +1674,32 @@ export const processConversationDraftInput = (
     lower === "submit confirmed version" ||
     lower === "send confirmed version"
   ) {
+    if (draft.state === "executing") {
+      return {
+        handled: true,
+        message:
+          "This exact execution is already dispatched. No duplicate operation was started.",
+        draft,
+      };
+    }
     if (!draft.confirmation) {
       throw new Error("Confirm the exact version before submission.");
     }
     draft = beginTaskDraftExecution(draft, draft.confirmation.id);
+  } else if (
+    lower === "retry" ||
+    lower === "retry submission" ||
+    lower === "retry confirmed version"
+  ) {
+    if (draft.state === "executing") {
+      return {
+        handled: true,
+        message:
+          "The confirmed operation is already pending with the same idempotency key.",
+        draft,
+      };
+    }
+    draft = retryTaskDraftExecution(draft);
   } else {
     draft = applyTaskDraftInput(draft, text, messageId);
   }
@@ -1454,7 +1716,10 @@ export const processConversationDraftInput = (
     handled: true,
     message,
     draft,
-    ...(draft.state === "executing" ? { execute: true } : {}),
+    ...(draft.state === "executing" &&
+    draft.execution?.dispatchStatus === "pending"
+      ? { execute: true }
+      : {}),
   };
 };
 
