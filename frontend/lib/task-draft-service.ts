@@ -5,15 +5,16 @@ import {
 } from "./product-service-client.ts";
 import {
   activeTaskDraft,
+  commitTaskDraftPersistence,
   getTaskDraftDefinition,
   markTaskDraftExecutionStarted,
-  saveTaskDraft,
   settleTaskDraftExecution,
   type TaskDraft,
   type TaskDraftStorage,
   taskDraftOwnerKey,
   taskDraftScope,
 } from "./task-draft.ts";
+import { withTaskDraftLock } from "./task-draft-lock.ts";
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -179,47 +180,15 @@ const quarantineSettlement = (
   );
 };
 
-const dispatchLockName = (draft: TaskDraft) =>
-  `obarito-draft-dispatch:${taskDraftOwnerKey(draft.owner)}:${draft.execution!.id}`;
-const processLocks = new Map<string, Promise<void>>();
-
 const withDispatchLock = async <T,>(
   draft: TaskDraft,
   operation: () => T | Promise<T>,
-) => {
-  if (typeof window === "undefined") {
-    const key = dispatchLockName(draft);
-    const previous = processLocks.get(key) ?? Promise.resolve();
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const queued = previous.then(() => gate);
-    processLocks.set(key, queued);
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      release();
-      if (processLocks.get(key) === queued) processLocks.delete(key);
-    }
-  }
-  const locks = navigator.locks;
-  if (!locks) {
-    throw new Error(
-      "This browser cannot coordinate task dispatch safely across tabs.",
-    );
-  }
-  return locks.request(dispatchLockName(draft), operation);
-};
-
-const requireDispatchLock = () => {
-  if (typeof window !== "undefined" && !navigator.locks) {
-    throw new Error(
-      "This browser cannot coordinate task dispatch safely across tabs.",
-    );
-  }
-};
+) =>
+  withTaskDraftLock(
+    taskDraftOwnerKey(draft.owner),
+    "all-scopes",
+    operation,
+  );
 
 const persistExecutionResult = (
   expected: TaskDraft,
@@ -246,7 +215,7 @@ const persistExecutionResult = (
     quarantineSettlement(storage, expected, auditResult);
     return current ?? expected;
   }
-  return saveTaskDraft(settled, storage, {
+  return commitTaskDraftPersistence(settled, storage, {
     activate: false,
     executionCommit: true,
   });
@@ -295,7 +264,7 @@ export const executeTaskDraftService = async (
     ) {
       return current;
     }
-    const started = saveTaskDraft(
+    const started = commitTaskDraftPersistence(
       markTaskDraftExecutionStarted(draft, execution.id),
       effectiveStorage,
       { executionCommit: true },
@@ -356,7 +325,6 @@ export const reconcileTaskDraftService = async (
   if (!execution || draft.state !== "executing") {
     throw new Error("There is no executing operation to reconcile.");
   }
-  requireDispatchLock();
   const effectiveStorage = (() => {
     if (storage || typeof window === "undefined") return storage;
     try {

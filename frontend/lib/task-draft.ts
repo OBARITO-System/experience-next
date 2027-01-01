@@ -1,3 +1,5 @@
+import { withTaskDraftLock } from "./task-draft-lock.ts";
+
 export const TASK_DRAFT_SCHEMA_VERSION = 1 as const;
 export const TASK_DRAFT_STORE_PREFIX = "obarito:task-drafts:v1:";
 
@@ -1545,7 +1547,6 @@ const readDraftIndex = (
       (parsed.activeByScope !== undefined &&
         !isRecord(parsed.activeByScope))
     ) {
-      storage.removeItem(taskDraftStoreKey(owner));
       return { activeByScope: {}, drafts: [] };
     }
     const drafts = parsed.drafts.flatMap((draft) => {
@@ -1566,7 +1567,6 @@ const readDraftIndex = (
     }
     return { activeByScope, drafts };
   } catch {
-    storage.removeItem(taskDraftStoreKey(owner));
     return { activeByScope: {}, drafts: [] };
   }
 };
@@ -1617,10 +1617,15 @@ export const activeTaskDraft = (
     .find((draft) => !service || draft.service === service);
 };
 
-export const saveTaskDraft = (
+type TaskDraftPersistenceOptions = {
+  activate?: boolean;
+  executionCommit?: boolean;
+};
+
+export const commitTaskDraftPersistence = (
   draft: TaskDraft,
   storage: TaskDraftStorage | undefined = browserStorage(),
-  options: { activate?: boolean; executionCommit?: boolean } = {},
+  options: TaskDraftPersistenceOptions = {},
 ) => {
   if (!storage) {
     if (typeof window !== "undefined") {
@@ -1650,13 +1655,17 @@ export const saveTaskDraft = (
         "A concurrent draft update already owns this exact revision.",
       );
     }
+    const unchanged =
+      valid.revision === current.revision &&
+      JSON.stringify(valid) === JSON.stringify(current);
     if (
       (current.state === "executing" ||
         current.state === "completed" ||
         current.state === "cancelled") &&
-      current.execution &&
-      (valid.execution?.id !== current.execution.id ||
-        !options.executionCommit)
+      !unchanged &&
+      (!options.executionCommit ||
+        !current.execution ||
+        valid.execution?.id !== current.execution.id)
     ) {
       throw new Error(
         "A stale editable draft cannot replace an immutable execution state.",
@@ -1689,10 +1698,21 @@ export const saveTaskDraft = (
   return valid;
 };
 
-export const clearTaskDraft = (
+export const saveTaskDraft = async (
+  draft: TaskDraft,
+  storage: TaskDraftStorage | undefined = browserStorage(),
+  options: TaskDraftPersistenceOptions = {},
+) =>
+  withTaskDraftLock(
+    taskDraftOwnerKey(draft.owner),
+    "all-scopes",
+    () => commitTaskDraftPersistence(draft, storage, options),
+  );
+
+const commitTaskDraftClear = (
   owner: DraftOwner,
   draftId: string,
-  storage: TaskDraftStorage | undefined = browserStorage(),
+  storage: TaskDraftStorage | undefined,
 ) => {
   if (!storage) return;
   const index = readDraftIndex(owner, storage);
@@ -1710,6 +1730,17 @@ export const clearTaskDraft = (
     }),
   );
 };
+
+export const clearTaskDraft = async (
+  owner: DraftOwner,
+  draftId: string,
+  storage: TaskDraftStorage | undefined = browserStorage(),
+) =>
+  withTaskDraftLock(
+    taskDraftOwnerKey(owner),
+    "all-scopes",
+    () => commitTaskDraftClear(owner, draftId, storage),
+  );
 
 const detectDraftAction = (text: string): TaskDraftAction | undefined => {
   if (
@@ -1742,13 +1773,13 @@ export type ConversationDraftResult = {
   reconcile?: boolean;
 };
 
-export const processConversationDraftInput = (
+export const processConversationDraftInput = async (
   text: string,
   owner: DraftOwner,
   messageId = newId(),
   scope: TaskDraftScope = {},
   storage: TaskDraftStorage | undefined = browserStorage(),
-): ConversationDraftResult => {
+): Promise<ConversationDraftResult> => {
   let draft = activeTaskDraft(owner, undefined, scope, storage);
   const lower = text.trim().toLowerCase();
   const action = detectDraftAction(text);
@@ -1781,7 +1812,7 @@ export const processConversationDraftInput = (
     return { handled: false, message: "" };
   }
   if (completionChange) {
-    saveTaskDraft(draft, storage);
+    await saveTaskDraft(draft, storage);
     return {
       handled: true,
       message: `${taskDraftReadback(draft)}\n\nThis child request references the immutable completed receipt. Review and confirm it as a separate mutation.`,
@@ -1858,7 +1889,7 @@ export const processConversationDraftInput = (
     }
     draft = applyTaskDraftInput(draft, text, messageId);
   }
-  saveTaskDraft(draft, storage);
+  await saveTaskDraft(draft, storage);
   const message =
     draft.state === "ready"
       ? `${taskDraftReadback(draft)}\n\nReply "confirm" after reviewing this exact version.`

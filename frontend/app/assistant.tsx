@@ -208,7 +208,7 @@ const obaritoAdapter: ChatModelAdapter = {
       );
     }
     try {
-      const draftResult = processConversationDraftInput(
+      const draftResult = await processConversationDraftInput(
         recentText,
         currentTaskDraftOwner(),
         recentUser?.id,

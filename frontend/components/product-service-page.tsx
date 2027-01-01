@@ -135,14 +135,14 @@ const DraftEditor = ({
     );
   }
 
-  const commit = (next: TaskDraft) => {
-    const persisted = saveTaskDraft(next);
+  const commit = async (next: TaskDraft) => {
+    const persisted = await saveTaskDraft(next);
     onDraftChange(persisted);
   };
 
-  const act = (action: () => TaskDraft) => {
+  const act = async (action: () => TaskDraft) => {
     try {
-      commit(action());
+      await commit(action());
       setNotice("");
     } catch (error) {
       setNotice(errorMessage(error));
@@ -161,7 +161,7 @@ const DraftEditor = ({
         draft,
         draft.confirmation.id,
       );
-      commit(executing);
+      await commit(executing);
       const settled = await executeTaskDraftService(executing);
       onDraftChange(settled);
       if (settled.state === "failed") {
@@ -182,7 +182,7 @@ const DraftEditor = ({
     setNotice("");
     try {
       const retrying = retryTaskDraftExecution(draft);
-      commit(retrying);
+      await commit(retrying);
       const settled = await executeTaskDraftService(retrying);
       onDraftChange(settled);
       if (settled.state === "failed") {
@@ -382,7 +382,9 @@ const DraftEditor = ({
             type="button"
             className={secondaryButton}
             onClick={() =>
-              act(() => updateTaskDraft(draft, values, "manual form save"))
+              void act(() =>
+                updateTaskDraft(draft, values, "manual form save"),
+              )
             }
           >
             Save draft
@@ -392,7 +394,7 @@ const DraftEditor = ({
           <button
             type="button"
             className={secondaryButton}
-            onClick={() => act(() => undoTaskDraft(draft))}
+            onClick={() => void act(() => undoTaskDraft(draft))}
           >
             Undo
           </button>
@@ -401,7 +403,7 @@ const DraftEditor = ({
           <button
             type="button"
             className={primaryButton}
-            onClick={() => act(() => confirmTaskDraft(draft))}
+            onClick={() => void act(() => confirmTaskDraft(draft))}
           >
             Review and confirm exact version
           </button>
@@ -444,7 +446,7 @@ const DraftEditor = ({
           <button
             type="button"
             className={secondaryButton}
-            onClick={() => act(() => pauseTaskDraft(draft))}
+            onClick={() => void act(() => pauseTaskDraft(draft))}
           >
             Pause
           </button>
@@ -453,7 +455,7 @@ const DraftEditor = ({
           <button
             type="button"
             className={secondaryButton}
-            onClick={() => act(() => resumeTaskDraft(draft))}
+            onClick={() => void act(() => resumeTaskDraft(draft))}
           >
             Resume
           </button>
@@ -462,7 +464,7 @@ const DraftEditor = ({
           <button
             type="button"
             className={secondaryButton}
-            onClick={() => act(() => cancelTaskDraft(draft))}
+            onClick={() => void act(() => cancelTaskDraft(draft))}
           >
             Cancel draft
           </button>
@@ -473,7 +475,9 @@ const DraftEditor = ({
               type="button"
               className={secondaryButton}
               onClick={() =>
-                act(() => createCompletedRecordChange(draft, "amend"))
+                void act(() =>
+                  createCompletedRecordChange(draft, "amend"),
+                )
               }
             >
               Amend completed record
@@ -482,7 +486,9 @@ const DraftEditor = ({
               type="button"
               className={secondaryButton}
               onClick={() =>
-                act(() => createCompletedRecordChange(draft, "cancel"))
+                void act(() =>
+                  createCompletedRecordChange(draft, "cancel"),
+                )
               }
             >
               Request completed-record cancellation
@@ -596,7 +602,7 @@ const ServiceRecords = ({
     };
   }, [load]);
 
-  const selectScope = (record: Record<string, unknown>) => {
+  const selectScope = async (record: Record<string, unknown>) => {
     if (!draft) return;
     const id = recordId(record);
     if (!id) return;
@@ -608,7 +614,7 @@ const ServiceRecords = ({
             ? setTaskDraftScope(draft, { activeWorkspaceId: id })
             : draft;
       if (next === draft) return;
-      onDraftChange(saveTaskDraft(next));
+      onDraftChange(await saveTaskDraft(next));
     } catch (error) {
       setNotice(errorMessage(error));
     }
@@ -681,7 +687,7 @@ const ServiceRecords = ({
                   <button
                     type="button"
                     className={`${secondaryButton} mt-3`}
-                    onClick={() => selectScope(item)}
+                    onClick={() => void selectScope(item)}
                   >
                     Use as active scope
                   </button>
@@ -797,7 +803,7 @@ export const ProductServicePage = ({
     });
   };
 
-  const startDraft = () => {
+  const startDraft = async () => {
     if (!owner) {
       setNotice(
         "The authorized account scope is still resolving. No draft was created.",
@@ -806,7 +812,7 @@ export const ProductServicePage = ({
     }
     try {
       updateDraft(
-        saveTaskDraft(
+        await saveTaskDraft(
           createTaskDraft({
             owner,
             action: definition.draftAction,
@@ -945,7 +951,7 @@ export const ProductServicePage = ({
                 type="button"
                 className={`${primaryButton} mt-4`}
                 disabled={!owner}
-                onClick={startDraft}
+                onClick={() => void startDraft()}
               >
                 {getTaskDraftDefinition(definition.draftAction)?.title ??
                   "Start draft"}

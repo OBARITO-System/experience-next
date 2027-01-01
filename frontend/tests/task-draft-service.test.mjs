@@ -168,7 +168,7 @@ test("persisted dispatch cursor prevents duplicate service execution", async () 
     confirmed,
     confirmed.confirmation.id,
   );
-  saveTaskDraft(executing, storage);
+  await saveTaskDraft(executing, storage);
   let calls = 0;
   const requester = async () => {
     calls += 1;
@@ -218,7 +218,7 @@ test("accepted and interrupted operations reconcile with the same idempotency ke
     confirmed,
     confirmed.confirmation.id,
   );
-  saveTaskDraft(executing, storage);
+  await saveTaskDraft(executing, storage);
   const keys = [];
   const accepted = await executeTaskDraftService(executing, {
     storage,
@@ -282,7 +282,7 @@ test("live submit and newly mounted reconciliation produce one completed request
     confirmed,
     confirmed.confirmation.id,
   );
-  saveTaskDraft(executing, storage);
+  await saveTaskDraft(executing, storage);
   let calls = 0;
   let release;
   const response = new Promise((resolve) => {
@@ -353,7 +353,7 @@ test("late reconciliation never reactivates a newer scoped draft", async () => {
     confirmed,
     confirmed.confirmation.id,
   );
-  saveTaskDraft(executing, storage);
+  await saveTaskDraft(executing, storage);
   let release;
   const response = new Promise((resolve) => {
     release = resolve;
@@ -372,15 +372,16 @@ test("late reconciliation never reactivates a newer scoped draft", async () => {
       projectReference: "project-1",
     },
   });
-  saveTaskDraft(newer, storage);
+  const newerSave = saveTaskDraft(newer, storage);
   release({
     data: { status: "completed", receiptId: "late-receipt" },
     version: '"8"',
   });
   const result = await pending;
+  await newerSave;
 
-  assert.equal(result.id, newer.id);
-  assert.equal(result.values.taskTitle, "New request");
+  assert.equal(result.state, "completed");
+  assert.equal(result.execution.receiptId, "late-receipt");
   assert.equal(
     activeTaskDraft(
       owner,
@@ -464,7 +465,7 @@ test("late settlement cannot overwrite a newer scoped draft revision", async () 
     confirmed,
     confirmed.confirmation.id,
   );
-  saveTaskDraft(executing, storage);
+  await saveTaskDraft(executing, storage);
 
   const pending = executeTaskDraftService(executing, {
     storage,
@@ -481,9 +482,10 @@ test("late settlement cannot overwrite a newer scoped draft revision", async () 
       projectReference: "project-1",
     },
   });
-  saveTaskDraft(newer, storage);
+  const newerSave = saveTaskDraft(newer, storage);
   release({ data: { status: "completed", receiptId: "late-receipt" } });
   await pending;
+  await newerSave;
 
   const current = activeTaskDraft(
     owner,

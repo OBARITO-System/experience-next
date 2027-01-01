@@ -255,7 +255,7 @@ test("scoped persistence rejects private paths, secrets, cross-account records, 
       },
     ],
   });
-  saveTaskDraft(draft, storage);
+  await saveTaskDraft(draft, storage);
 
   assert.equal(activeTaskDraft(owner, undefined, storage).id, draft.id);
   assert.equal(listTaskDrafts({ kind: "guest", id: "other" }, storage).length, 0);
@@ -343,8 +343,8 @@ test("scope isolation keeps owner, organization, and workspace indexes distinct"
     activeOrganizationId: "organization-1",
     activeWorkspaceId: "workspace-1",
   });
-  saveTaskDraft(base, storage);
-  saveTaskDraft(scoped, storage);
+  await saveTaskDraft(base, storage);
+  await saveTaskDraft(scoped, storage);
 
   assert.equal(activeTaskDraft(owner, undefined, {}, storage).id, base.id);
   assert.equal(
@@ -481,9 +481,9 @@ test("completed conversational mutations remain immutable child requests", async
     receiptId: "receipt-child-1",
     version: '"7"',
   });
-  saveTaskDraft(completed, storage);
+  await saveTaskDraft(completed, storage);
 
-  const result = processConversationDraftInput(
+  const result = await processConversationDraftInput(
     "amend completed record",
     owner,
     "message-amend",
@@ -504,7 +504,7 @@ test("an active draft does not consume unrelated chat or public search intent", 
     saveTaskDraft,
   } = await import("../lib/task-draft.ts");
   const storage = createMemoryStorage();
-  saveTaskDraft(
+  await saveTaskDraft(
     createTaskDraft({
       owner,
       action: "register-business",
@@ -516,33 +516,33 @@ test("an active draft does not consume unrelated chat or public search intent", 
   );
 
   assert.equal(
-    processConversationDraftInput(
+    (await processConversationDraftInput(
       "Find public electrical services in Laksam",
       owner,
       "search-message",
       {},
       storage,
-    ).handled,
+    )).handled,
     false,
   );
   assert.equal(
-    processConversationDraftInput(
+    (await processConversationDraftInput(
       "What is the weather today?",
       owner,
       "general-message",
       {},
       storage,
-    ).handled,
+    )).handled,
     false,
   );
   assert.equal(
-    processConversationDraftInput(
+    (await processConversationDraftInput(
       "The service area is Laksam.",
       owner,
       "field-message",
       {},
       storage,
-    ).handled,
+    )).handled,
     true,
   );
 });
@@ -574,7 +574,7 @@ test("persisted history restores exact confirmation and rejects unsafe snapshots
   const changed = updateTaskDraft(confirmed, {
     serviceArea: "Cumilla",
   });
-  saveTaskDraft(changed, storage);
+  await saveTaskDraft(changed, storage);
   const recovered = activeTaskDraft(owner, undefined, {}, storage);
   assert.equal(recovered.history.at(-1).snapshot.confirmation.id, confirmed.confirmation.id);
   const undone = undoTaskDraft(recovered);
@@ -656,14 +656,101 @@ test("stale tab writes cannot replace an immutable started execution", async () 
     pending,
     pending.execution.id,
   );
-  saveTaskDraft(started, storage);
+  await saveTaskDraft(started, storage);
   const staleEdit = updateTaskDraft(confirmed, {
     serviceArea: "Cumilla",
   });
 
-  assert.throws(
+  await assert.rejects(
     () => saveTaskDraft(staleEdit, storage),
     /stale draft revision|concurrent draft update|stale editable draft/i,
   );
+});
+
+test("a stale editable tab cannot resurrect a cancelled draft", async () => {
+  const {
+    cancelTaskDraft,
+    createTaskDraft,
+    saveTaskDraft,
+    updateTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  const draft = createTaskDraft({
+    owner,
+    action: "register-business",
+    values: {
+      businessName: "Rahman Electrical",
+      contactName: "Rahman",
+      serviceType: "Electrical services",
+      serviceArea: "Laksam",
+    },
+  });
+  const staleEdit = updateTaskDraft(
+    updateTaskDraft(draft, { serviceArea: "Cumilla" }),
+    { notes: "Stale tab edit." },
+  );
+  const cancelled = cancelTaskDraft(draft);
+  await saveTaskDraft(cancelled, storage);
+
+  await assert.rejects(
+    () => saveTaskDraft(staleEdit, storage),
+    /immutable execution state/,
+  );
+});
+
+test("owner lock serializes stale and receipt writers without losing the receipt", async () => {
+  const {
+    activeTaskDraft,
+    beginTaskDraftExecution,
+    confirmTaskDraft,
+    createTaskDraft,
+    markTaskDraftExecutionStarted,
+    saveTaskDraft,
+    settleTaskDraftExecution,
+    updateTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "create-workspace-task",
+      values: {
+        taskTitle: "Review request",
+        taskDetails: "Inspect the request.",
+        projectReference: "project-1",
+      },
+    }),
+  );
+  const pending = beginTaskDraftExecution(
+    confirmed,
+    confirmed.confirmation.id,
+  );
+  await saveTaskDraft(pending, storage);
+  const started = markTaskDraftExecutionStarted(
+    pending,
+    pending.execution.id,
+  );
+  const staleEdit = updateTaskDraft(confirmed, {
+    taskTitle: "Stale edit",
+  });
+  const completed = settleTaskDraftExecution(
+    started,
+    started.execution.id,
+    {
+      status: "completed",
+      receiptId: "receipt-atomic",
+      version: '"5"',
+    },
+  );
+
+  const results = await Promise.allSettled([
+    saveTaskDraft(completed, storage, { executionCommit: true }),
+    saveTaskDraft(staleEdit, storage),
+  ]);
+  assert.equal(results[0].status, "fulfilled");
+  assert.equal(results[1].status, "rejected");
+  const current = activeTaskDraft(owner, undefined, {}, storage);
+  assert.equal(current.execution.receiptId, "receipt-atomic");
+  assert.equal(current.state, "completed");
 });
 
