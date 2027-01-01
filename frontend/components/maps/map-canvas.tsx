@@ -300,7 +300,10 @@ export function MapCanvas({
 
   const resetCenter = () => {
     const home = initialViewRef.current;
-    mapRef.current?.setView(leafletCoordinate(home.center), home.zoom);
+    const map = mapRef.current;
+    if (!map) return;
+    map.setView(leafletCoordinate(home.center), home.zoom);
+    onViewChangeRef.current(home, toBoundingBox(map));
   };
 
   return (
