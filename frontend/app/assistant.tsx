@@ -52,6 +52,10 @@ import {
 } from "@/lib/knowledge-client";
 import { publicKnowledgeSearchUrl } from "@/lib/knowledge-gateway";
 import { PublicKnowledgeMap } from "@/components/public-knowledge-map";
+import {
+  CONTRIBUTION_DRAFT_KEY,
+  readContributionDraft,
+} from "@/lib/contribution-draft";
 import { LiveKitVoiceAdapter } from "@/lib/livekit-voice-adapter";
 import { requestLiveKitCredentials } from "@/lib/voice-credentials";
 import {
@@ -1007,6 +1011,8 @@ const LivingServicesPanel: FC<{
   const [contributionLatitude, setContributionLatitude] = useState("");
   const [contributionLongitude, setContributionLongitude] = useState("");
   const [contributionMapRadius, setContributionMapRadius] = useState("500");
+  const [contributionDraftReady, setContributionDraftReady] = useState(false);
+  const contributionDraftStorageWarning = useRef(false);
   const [contributionFile, setContributionFile] = useState<File>();
   const [publicationConsent, setPublicationConsent] = useState(false);
   const [submission, setSubmission] = useState("");
@@ -1026,6 +1032,87 @@ const LivingServicesPanel: FC<{
   const [withdrawalItem, setWithdrawalItem] = useState<ContributorItem>();
   const [withdrawalReason, setWithdrawalReason] = useState("");
   const [withdrawalPreview, setWithdrawalPreview] = useState(false);
+
+  useEffect(() => {
+    try {
+      const stored = sessionStorage.getItem(CONTRIBUTION_DRAFT_KEY);
+      if (stored) {
+        const draft = readContributionDraft(JSON.parse(stored));
+        if (!draft) {
+          sessionStorage.removeItem(CONTRIBUTION_DRAFT_KEY);
+          setSubmission(
+            "The saved contribution draft was invalid and was not restored.",
+          );
+        } else {
+          setContributionKind(draft.kind);
+          setContributionTitle(draft.title);
+          setContributionText(draft.text);
+          setContributionServiceType(draft.serviceType);
+          setContributionArea(draft.areaServed);
+          setContributionMapEnabled(draft.mapEnabled);
+          setContributionLatitude(draft.latitude);
+          setContributionLongitude(draft.longitude);
+          setContributionMapRadius(draft.radiusMeters);
+        }
+      }
+    } catch {
+      setSubmission(
+        "Contribution draft recovery is unavailable in this browser session.",
+      );
+    } finally {
+      setContributionDraftReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!contributionDraftReady) return;
+    try {
+      if (
+        !contributionTitle &&
+        !contributionText &&
+        !contributionServiceType &&
+        !contributionArea &&
+        !contributionMapEnabled &&
+        !contributionLatitude &&
+        !contributionLongitude
+      ) {
+        sessionStorage.removeItem(CONTRIBUTION_DRAFT_KEY);
+        return;
+      }
+      sessionStorage.setItem(
+        CONTRIBUTION_DRAFT_KEY,
+        JSON.stringify({
+          kind: contributionKind,
+          title: contributionTitle,
+          text: contributionText,
+          serviceType: contributionServiceType,
+          areaServed: contributionArea,
+          mapEnabled: contributionMapEnabled,
+          latitude: contributionLatitude,
+          longitude: contributionLongitude,
+          radiusMeters: contributionMapRadius,
+        }),
+      );
+    } catch {
+      if (!contributionDraftStorageWarning.current) {
+        contributionDraftStorageWarning.current = true;
+        setSubmission(
+          "The contribution draft could not be saved; it remains available only while this panel is open.",
+        );
+      }
+    }
+  }, [
+    contributionArea,
+    contributionDraftReady,
+    contributionKind,
+    contributionLatitude,
+    contributionLongitude,
+    contributionMapEnabled,
+    contributionMapRadius,
+    contributionServiceType,
+    contributionText,
+    contributionTitle,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -1378,6 +1465,19 @@ const LivingServicesPanel: FC<{
       } else {
         setContributionConsented(true);
         setPublicationConsent(false);
+        try {
+          sessionStorage.removeItem(CONTRIBUTION_DRAFT_KEY);
+        } catch {
+          contributionDraftStorageWarning.current = true;
+        }
+        setContributionTitle("");
+        setContributionText("");
+        setContributionServiceType("");
+        setContributionArea("");
+        setContributionMapEnabled(false);
+        setContributionLatitude("");
+        setContributionLongitude("");
+        setContributionMapRadius("500");
         setSubmission(
           "Publication consent recorded. Public availability remains subject to the review workflow.",
         );

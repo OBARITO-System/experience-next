@@ -45,7 +45,9 @@ business profiles, separate publication consent, exact-path correction and
 withdrawal, and a local SVG map for explicitly opted-in public locations.
 The map reads only the bounded Schema.org `geo` value returned for a reviewed
 profile; private and legacy coordinates remain filtered from displayed
-structured data.
+structured data. Business registration drafts are restored for the current
+browser session without writing private draft content to long-term local
+storage.
 
 ## Key files
 

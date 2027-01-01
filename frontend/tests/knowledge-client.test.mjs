@@ -318,6 +318,31 @@ test("private file evidence uses multipart intake and cannot authorize publicati
   );
 });
 
+test("contribution drafts restore bounded private form state only", async () => {
+  const { readContributionDraft } =
+    await import("../lib/contribution-draft.ts");
+  const draft = {
+    kind: "business",
+    title: "Atlas Repairs",
+    text: "Private draft",
+    serviceType: "Repair",
+    areaServed: "Dhaka, Laksam",
+    mapEnabled: true,
+    latitude: "23.8103",
+    longitude: "90.4125",
+    radiusMeters: "500",
+  };
+  assert.deepEqual(readContributionDraft(draft), draft);
+  assert.equal(
+    readContributionDraft({ ...draft, unexpected: "private-secret" }),
+    undefined,
+  );
+  assert.equal(
+    readContributionDraft({ ...draft, text: "x".repeat(4097) }),
+    undefined,
+  );
+});
+
 test("public structured disclosure removes private coordinates and credentials", async () => {
   const {
     readPublicKnowledgeMapPoint,
