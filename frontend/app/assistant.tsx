@@ -3248,6 +3248,27 @@ export const Assistant = () => {
               <NewConversationButton />
               <nav
                 className="mt-3 grid grid-cols-2 gap-1"
+                aria-label="OBARITO direct routes"
+              >
+                {[
+                  ["Search", "/search"],
+                  ["Maps", "/maps"],
+                  ["Business", "/business"],
+                  ["Government", "/government"],
+                  ["Trust", "/trust"],
+                  ["Workspace", "/workspace"],
+                ].map(([label, href]) => (
+                  <a
+                    key={href}
+                    href={href}
+                    className="rounded-lg border border-[#ead8dd] px-2 py-2 text-center text-xs text-[#71545e] hover:bg-[#fff5f7]"
+                  >
+                    {label}
+                  </a>
+                ))}
+              </nav>
+              <nav
+                className="mt-3 grid grid-cols-2 gap-1"
                 aria-label="OBARITO services"
               >
                 {(
