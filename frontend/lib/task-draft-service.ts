@@ -181,12 +181,29 @@ const quarantineSettlement = (
 
 const dispatchLockName = (draft: TaskDraft) =>
   `obarito-draft-dispatch:${taskDraftOwnerKey(draft.owner)}:${draft.execution!.id}`;
+const processLocks = new Map<string, Promise<void>>();
 
 const withDispatchLock = async <T,>(
   draft: TaskDraft,
   operation: () => T | Promise<T>,
 ) => {
-  if (typeof window === "undefined") return operation();
+  if (typeof window === "undefined") {
+    const key = dispatchLockName(draft);
+    const previous = processLocks.get(key) ?? Promise.resolve();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queued = previous.then(() => gate);
+    processLocks.set(key, queued);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (processLocks.get(key) === queued) processLocks.delete(key);
+    }
+  }
   const locks = navigator.locks;
   if (!locks) {
     throw new Error(
@@ -204,34 +221,36 @@ const requireDispatchLock = () => {
   }
 };
 
-const persistExecutionResult = async (
+const persistExecutionResult = (
   expected: TaskDraft,
   settled: TaskDraft,
   storage: TaskDraftStorage | undefined,
   auditResult: unknown,
-) =>
-  withDispatchLock(expected, () => {
-    const expectedExecution = expected.execution;
-    if (!expectedExecution) return expected;
-    if (!storage) return settled;
-    const current = activeTaskDraft(
-      expected.owner,
-      expected.service,
-      taskDraftScope(expected),
-      storage,
-    );
-    if (
-      !current ||
-      current.id !== expected.id ||
-      current.revision !== expected.revision ||
-      current.execution?.id !== expectedExecution.id ||
-      current.execution?.dispatchStatus !== expectedExecution.dispatchStatus
-    ) {
-      quarantineSettlement(storage, expected, auditResult);
-      return current ?? expected;
-    }
-    return saveTaskDraft(settled, storage, { activate: false });
+) => {
+  const expectedExecution = expected.execution;
+  if (!expectedExecution) return expected;
+  if (!storage) return settled;
+  const current = activeTaskDraft(
+    expected.owner,
+    expected.service,
+    taskDraftScope(expected),
+    storage,
+  );
+  if (
+    !current ||
+    current.id !== expected.id ||
+    current.revision !== expected.revision ||
+    current.execution?.id !== expectedExecution.id ||
+    current.execution?.dispatchStatus !== expectedExecution.dispatchStatus
+  ) {
+    quarantineSettlement(storage, expected, auditResult);
+    return current ?? expected;
+  }
+  return saveTaskDraft(settled, storage, {
+    activate: false,
+    executionCommit: true,
   });
+};
 
 export const executeTaskDraftService = async (
   draft: TaskDraft,
@@ -260,7 +279,7 @@ export const executeTaskDraftService = async (
       return;
     }
   })();
-  const claim = () => {
+  return withDispatchLock(draft, async () => {
     const current = activeTaskDraft(
       draft.owner,
       draft.service,
@@ -272,61 +291,53 @@ export const executeTaskDraftService = async (
       (current.id !== draft.id ||
         current.revision !== draft.revision ||
         current.execution?.id !== draft.execution?.id ||
-        current.execution.dispatchStatus !== "pending")
+        current.execution?.dispatchStatus !== "pending")
     ) {
-      return { draft: current, claimed: false };
+      return current;
     }
-    return {
-      draft: saveTaskDraft(
-        markTaskDraftExecutionStarted(draft, execution.id),
-        effectiveStorage,
-      ),
-      claimed: true,
-    };
-  };
-  const claimed = await withDispatchLock(draft, claim);
-  const started = claimed.draft;
-  if (!claimed.claimed) return started;
-  try {
-    const response = await requester<Record<string, unknown>>(
-      {
+    const started = saveTaskDraft(
+      markTaskDraftExecutionStarted(draft, execution.id),
+      effectiveStorage,
+      { executionCommit: true },
+    );
+    try {
+      const response = await requester<Record<string, unknown>>({
         ...taskDraftServiceRequest(started),
         ...(signal ? { signal } : {}),
-      },
-    );
-    const settled = serviceSettlement(
-      started,
-      execution.id,
-      response as {
-        data: Record<string, unknown>;
-        version?: string;
-      },
-    );
-    return persistExecutionResult(
-      started,
-      settled,
-      effectiveStorage,
-      response.data,
-    );
-  } catch (error) {
-    const message =
-      error instanceof ProductServiceError
-        ? `${error.code}${error.status ? ` (${error.status})` : ""}${
-            error.detail ? `: ${error.detail}` : ""
-          }`
-        : error instanceof Error
-          ? error.message
-          : "The service operation failed.";
-    return persistExecutionResult(
-      started,
-      settleTaskDraftExecution(started, execution.id, {
-        status: "failed",
-        error: message,
-      }),
-      effectiveStorage,
-      { status: "error" },
-    );
-  }
+      });
+      return persistExecutionResult(
+        started,
+        serviceSettlement(
+          started,
+          execution.id,
+          response as {
+            data: Record<string, unknown>;
+            version?: string;
+          },
+        ),
+        effectiveStorage,
+        response.data,
+      );
+    } catch (error) {
+      const message =
+        error instanceof ProductServiceError
+          ? `${error.code}${error.status ? ` (${error.status})` : ""}${
+              error.detail ? `: ${error.detail}` : ""
+            }`
+          : error instanceof Error
+            ? error.message
+            : "The service operation failed.";
+      return persistExecutionResult(
+        started,
+        settleTaskDraftExecution(started, execution.id, {
+          status: "failed",
+          error: message,
+        }),
+        effectiveStorage,
+        { status: "error" },
+      );
+    }
+  });
 };
 
 export const reconcileTaskDraftService = async (
@@ -354,55 +365,56 @@ export const reconcileTaskDraftService = async (
       return;
     }
   })();
-  const current =
-    effectiveStorage &&
-    activeTaskDraft(
+  return withDispatchLock(draft, async () => {
+    const current = activeTaskDraft(
       draft.owner,
       draft.service,
       taskDraftScope(draft),
       effectiveStorage,
     );
-  if (
-    current &&
-    (current.id !== draft.id ||
-      current.revision !== draft.revision ||
-      current.execution?.id !== execution.id)
-  ) {
-    return current;
-  }
-  try {
-    const response = await requester<Record<string, unknown>>({
-      ...taskDraftServiceRequest(draft),
-      ...(signal ? { signal } : {}),
-    });
-    const settled = serviceSettlement(
-      draft,
-      execution.id,
-      response as {
-        data: Record<string, unknown>;
-        version?: string;
-      },
-    );
-    return persistExecutionResult(
-      draft,
-      settled,
-      effectiveStorage,
-      response.data,
-    );
-  } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : "The service status could not be reloaded.";
-    return persistExecutionResult(
-      draft,
-      settleTaskDraftExecution(draft, execution.id, {
-        status: "executing",
-        result: { reconciliationError: message },
-      }),
-      effectiveStorage,
-      { status: "error" },
-    );
-  }
+    if (
+      current &&
+      (current.id !== draft.id ||
+        current.revision !== draft.revision ||
+        current.execution?.id !== execution.id ||
+        current.state !== "executing")
+    ) {
+      return current;
+    }
+    const owned = current ?? draft;
+    try {
+      const response = await requester<Record<string, unknown>>({
+        ...taskDraftServiceRequest(owned),
+        ...(signal ? { signal } : {}),
+      });
+      return persistExecutionResult(
+        owned,
+        serviceSettlement(
+          owned,
+          execution.id,
+          response as {
+            data: Record<string, unknown>;
+            version?: string;
+          },
+        ),
+        effectiveStorage,
+        response.data,
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "The service status could not be reloaded.";
+      return persistExecutionResult(
+        owned,
+        settleTaskDraftExecution(owned, execution.id, {
+          status: "executing",
+          result: { reconciliationError: message },
+        }),
+        effectiveStorage,
+        { status: "error" },
+      );
+    }
+  });
 };
 

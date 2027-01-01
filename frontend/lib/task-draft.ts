@@ -1620,7 +1620,7 @@ export const activeTaskDraft = (
 export const saveTaskDraft = (
   draft: TaskDraft,
   storage: TaskDraftStorage | undefined = browserStorage(),
-  options: { activate?: boolean } = {},
+  options: { activate?: boolean; executionCommit?: boolean } = {},
 ) => {
   if (!storage) {
     if (typeof window !== "undefined") {
@@ -1633,6 +1633,36 @@ export const saveTaskDraft = (
   const valid = readTaskDraft(draft, draft.owner);
   if (!valid) throw new Error("The draft cannot be persisted safely.");
   const index = readDraftIndex(draft.owner, storage);
+  const current = index.drafts.find(
+    (candidate) => candidate.id === valid.id,
+  );
+  if (current) {
+    if (valid.revision < current.revision) {
+      throw new Error(
+        "A stale draft revision cannot replace the persisted version.",
+      );
+    }
+    if (
+      valid.revision === current.revision &&
+      JSON.stringify(valid) !== JSON.stringify(current)
+    ) {
+      throw new Error(
+        "A concurrent draft update already owns this exact revision.",
+      );
+    }
+    if (
+      (current.state === "executing" ||
+        current.state === "completed" ||
+        current.state === "cancelled") &&
+      current.execution &&
+      (valid.execution?.id !== current.execution.id ||
+        !options.executionCommit)
+    ) {
+      throw new Error(
+        "A stale editable draft cannot replace an immutable execution state.",
+      );
+    }
+  }
   const scopeKey = taskDraftScopeKey(taskDraftScope(valid));
   const drafts = index.drafts.filter(
     (candidate) => candidate.id !== valid.id,

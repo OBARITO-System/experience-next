@@ -249,6 +249,77 @@ test("accepted and interrupted operations reconcile with the same idempotency ke
   assert.equal(persisted.execution.receiptId, "receipt-1");
 });
 
+test("live submit and newly mounted reconciliation produce one completed request", async () => {
+  const {
+    activeTaskDraft,
+    beginTaskDraftExecution,
+    confirmTaskDraft,
+    createTaskDraft,
+    saveTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const {
+    executeTaskDraftService,
+    reconcileTaskDraftService,
+  } = await import("../lib/task-draft-service.ts");
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "create-workspace-task",
+      values: {
+        taskTitle: "Review request",
+        taskDetails: "Inspect the request.",
+        projectReference: "project-1",
+      },
+    }),
+  );
+  const executing = beginTaskDraftExecution(
+    confirmed,
+    confirmed.confirmation.id,
+  );
+  saveTaskDraft(executing, storage);
+  let calls = 0;
+  let release;
+  const response = new Promise((resolve) => {
+    release = resolve;
+  });
+  const requester = async () => {
+    calls += 1;
+    return response;
+  };
+  const liveSubmit = executeTaskDraftService(executing, {
+    storage,
+    requester,
+  });
+  const mountedReconcile = reconcileTaskDraftService(executing, {
+    storage,
+    requester,
+  });
+  await Promise.resolve();
+  release({
+    data: { status: "completed", receiptId: "receipt-once" },
+    version: '"4"',
+  });
+  const [submitted, reconciled] = await Promise.all([
+    liveSubmit,
+    mountedReconcile,
+  ]);
+
+  assert.equal(calls, 1);
+  assert.equal(submitted.state, "completed");
+  assert.equal(reconciled.state, "completed");
+  assert.equal(reconciled.execution.receiptId, "receipt-once");
+  assert.equal(
+    activeTaskDraft(owner, undefined, {}, storage).execution.receiptId,
+    "receipt-once",
+  );
+});
+
 test("late reconciliation never reactivates a newer scoped draft", async () => {
   const {
     activeTaskDraft,
@@ -400,21 +471,17 @@ test("late settlement cannot overwrite a newer scoped draft revision", async () 
     requester: async () => response,
   });
   await Promise.resolve();
-  const started = activeTaskDraft(
+  const newer = createTaskDraft({
     owner,
-    undefined,
-    { activeWorkspaceId: "workspace-1" },
-    storage,
-  );
-  saveTaskDraft(
-    {
-      ...started,
-      revision: started.revision + 1,
-      state: "cancelled",
-      updatedAt: new Date().toISOString(),
+    action: "create-workspace-task",
+    activeWorkspaceId: "workspace-1",
+    values: {
+      taskTitle: "New request",
+      taskDetails: "Inspect the new request.",
+      projectReference: "project-1",
     },
-    storage,
-  );
+  });
+  saveTaskDraft(newer, storage);
   release({ data: { status: "completed", receiptId: "late-receipt" } });
   await pending;
 
@@ -424,8 +491,8 @@ test("late settlement cannot overwrite a newer scoped draft revision", async () 
     { activeWorkspaceId: "workspace-1" },
     storage,
   );
-  assert.equal(current.state, "cancelled");
-  assert.equal(current.execution.receiptId, undefined);
+  assert.equal(current.id, newer.id);
+  assert.equal(current.state, "ready");
   assert.equal(
     [...values.values()].some(
       (value) =>

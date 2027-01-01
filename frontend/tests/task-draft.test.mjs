@@ -626,3 +626,44 @@ test("persisted history restores exact confirmation and rejects unsafe snapshots
   assert.equal(readTaskDraft(malformedChild), undefined);
 });
 
+test("stale tab writes cannot replace an immutable started execution", async () => {
+  const {
+    beginTaskDraftExecution,
+    confirmTaskDraft,
+    createTaskDraft,
+    markTaskDraftExecutionStarted,
+    saveTaskDraft,
+    updateTaskDraft,
+  } = await import("../lib/task-draft.ts");
+  const storage = createMemoryStorage();
+  const confirmed = confirmTaskDraft(
+    createTaskDraft({
+      owner,
+      action: "register-business",
+      values: {
+        businessName: "Rahman Electrical",
+        contactName: "Rahman",
+        serviceType: "Electrical services",
+        serviceArea: "Laksam",
+      },
+    }),
+  );
+  const pending = beginTaskDraftExecution(
+    confirmed,
+    confirmed.confirmation.id,
+  );
+  const started = markTaskDraftExecutionStarted(
+    pending,
+    pending.execution.id,
+  );
+  saveTaskDraft(started, storage);
+  const staleEdit = updateTaskDraft(confirmed, {
+    serviceArea: "Cumilla",
+  });
+
+  assert.throws(
+    () => saveTaskDraft(staleEdit, storage),
+    /stale draft revision|concurrent draft update|stale editable draft/i,
+  );
+});
+
