@@ -75,7 +75,10 @@ const ThreadHistorySkeleton: FC = () => (
   </div>
 );
 
-export const Thread: FC<{ assistantName?: string }> = ({ assistantName }) => {
+export const Thread: FC<{ assistantName?: string; simple?: boolean }> = ({
+  assistantName,
+  simple = false,
+}) => {
   const isEmpty = useAuiState(isNewChatView);
 
   return (
@@ -88,6 +91,7 @@ export const Thread: FC<{ assistantName?: string }> = ({ assistantName }) => {
         ["--composer-radius" as string]: "1rem",
         ["--composer-padding" as string]: "8px",
       }}
+      data-simple-mode={simple ? "true" : undefined}
     >
       <ThreadPrimitive.Viewport
         turnAnchor="top"
@@ -124,10 +128,12 @@ export const Thread: FC<{ assistantName?: string }> = ({ assistantName }) => {
             )}
           >
             <ThreadScrollToBottom />
-            <Composer />
-            <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
-              <ThreadSuggestions />
-            </AuiIf>
+            <Composer simple={simple} />
+            {!simple && (
+              <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
+                <ThreadSuggestions />
+              </AuiIf>
+            )}
           </ThreadPrimitive.ViewportFooter>
         </div>
       </ThreadPrimitive.Viewport>
@@ -206,30 +212,39 @@ const ThreadSuggestionItem: FC = () => {
   );
 };
 
-const Composer: FC = () => {
+const Composer: FC<{ simple?: boolean }> = ({ simple = false }) => {
+  const shell = (
+    <div
+      data-slot="aui_composer-shell"
+      data-simple-mode={simple ? "true" : undefined}
+      className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
+    >
+      {!simple && <ComposerAttachments />}
+      <ComposerPrimitive.Input
+        placeholder="Message OBARITO..."
+        className="aui-composer-input placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
+        rows={1}
+        autoFocus
+        aria-label="Message input"
+      />
+      <ComposerAction simple={simple} />
+    </div>
+  );
+
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
-      <ComposerPrimitive.AttachmentDropzone asChild>
-        <div
-          data-slot="aui_composer-shell"
-          className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
-        >
-          <ComposerAttachments />
-          <ComposerPrimitive.Input
-            placeholder="Message OBARITO..."
-            className="aui-composer-input placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
-            rows={1}
-            autoFocus
-            aria-label="Message input"
-          />
-          <ComposerAction />
-        </div>
-      </ComposerPrimitive.AttachmentDropzone>
+      {simple ? (
+        shell
+      ) : (
+        <ComposerPrimitive.AttachmentDropzone asChild>
+          {shell}
+        </ComposerPrimitive.AttachmentDropzone>
+      )}
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC = () => {
+const ComposerAction: FC<{ simple?: boolean }> = ({ simple = false }) => {
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
     (s) =>
@@ -238,8 +253,13 @@ const ComposerAction: FC = () => {
   );
 
   return (
-    <div className="aui-composer-action-wrapper relative flex items-center justify-between">
-      <ComposerAddAttachment />
+    <div
+      className={cn(
+        "aui-composer-action-wrapper relative flex items-center",
+        simple ? "justify-end" : "justify-between",
+      )}
+    >
+      {!simple && <ComposerAddAttachment />}
       <div className="flex items-center gap-1.5">
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>
           <AuiIf condition={(s) => s.composer.dictation == null}>

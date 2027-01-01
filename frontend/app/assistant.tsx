@@ -2655,7 +2655,20 @@ export const Assistant = () => {
   }, [presentation]);
 
   const brand = (
-    <div className="flex items-center gap-2">
+    <button
+      type="button"
+      className="flex items-center gap-2 rounded-lg focus-visible:ring-2 focus-visible:ring-[#a84c69] focus-visible:outline-none"
+      aria-label={
+        presentation === "simple"
+          ? "Open Conversation Mode controls"
+          : "Return to Simple Mode"
+      }
+      onClick={() =>
+        changePresentation(
+          presentation === "simple" ? "conversation" : "simple",
+        )
+      }
+    >
       <img
         src={apiUrl("/obarito/mark.svg")}
         alt=""
@@ -2665,7 +2678,7 @@ export const Assistant = () => {
       <p className="text-xs font-semibold tracking-[0.12em] text-[#5c1a2d] sm:text-sm">
         OBARITO
       </p>
-    </div>
+    </button>
   );
 
   return (
@@ -2675,43 +2688,11 @@ export const Assistant = () => {
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_15%,rgba(238,176,195,0.38),transparent_28rem)]" />
           <header className="relative z-10 flex h-16 items-center justify-between px-4 sm:px-7">
             {brand}
-            <div className="flex items-center gap-1 sm:gap-2">
-              <button
-                type="button"
-                className="hidden rounded-full border border-[#d9adb9] bg-white/80 px-3 py-1.5 text-sm text-[#6f4350] sm:block"
-                onClick={() => {
-                  setServicesTab("Knowledge");
-                  setServicesOpen(true);
-                }}
-              >
-                Explore
-              </button>
-              <VoiceControl />
-              <button
-                type="button"
-                className="hidden size-9 items-center justify-center rounded-full border border-[#d9adb9] bg-white/80 text-xs font-semibold text-[#7d1f3b] sm:flex"
-                aria-label="Assistant settings"
-                title="Assistant settings"
-                onClick={() => setSettingsOpen(true)}
-              >
-                <SettingsIcon className="size-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="hidden rounded-full border border-[#d9adb9] bg-white/80 px-3 py-1.5 text-sm text-[#6f4350] sm:block"
-                onClick={() => void loadAccount()}
-              >
-                {accountName}
-              </button>
-            </div>
+            <VoiceControl />
           </header>
           <div className="relative h-[calc(100dvh-4rem)] px-3 pb-3 sm:px-6 sm:pb-6">
-            <Thread assistantName={assistantName} />
+            <Thread simple assistantName={assistantName} />
             <ConversationRecoveryStatus />
-            <FooterActions
-              presentation={presentation}
-              onPresentationChange={changePresentation}
-            />
           </div>
         </main>
       ) : (
