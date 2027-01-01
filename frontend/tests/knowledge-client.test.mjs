@@ -241,21 +241,14 @@ test("conversational contribution actions prepare privately before explicit cons
     await import("../lib/knowledge-client.ts");
   const prepared = readPreparedKnowledgeContribution(preparedBody);
   assert.ok(prepared);
-  await requestKnowledgeContributionConsent(
-    prepared,
-    "consent-key",
-    fetcher,
-  );
+  await requestKnowledgeContributionConsent(prepared, "consent-key", fetcher);
 
   assert.equal(
     calls[0].path,
     "/api/knowledge/v1/knowledge/contributions/prepare",
   );
   assert.equal(calls[0].init.headers["idempotency-key"], "prepare-key");
-  assert.equal(
-    JSON.parse(calls[0].init.body).rights.publicAuthorized,
-    false,
-  );
+  assert.equal(JSON.parse(calls[0].init.body).rights.publicAuthorized, false);
   assert.equal(
     calls[1].path,
     "/api/knowledge/v1/knowledge/contributions/contribution-1/consent",
@@ -292,7 +285,10 @@ test("private file evidence uses multipart intake and cannot authorize publicati
 
   assert.equal(calls[0].path, "/api/knowledge/v1/knowledge/intake/files");
   assert.equal(calls[0].init.headers["content-type"], undefined);
-  assert.equal(calls[0].init.headers["idempotency-key"], "private-file-key-0001");
+  assert.equal(
+    calls[0].init.headers["idempotency-key"],
+    "private-file-key-0001",
+  );
   assert.equal(calls[0].init.headers["if-match"], '"1"');
   assert.ok(calls[0].init.body instanceof FormData);
   const metadata = JSON.parse(calls[0].init.body.get("metadata"));
@@ -344,10 +340,7 @@ test("contribution drafts restore bounded private form state only", async () => 
 });
 
 test("public structured disclosure removes private coordinates and credentials", async () => {
-  const {
-    readPublicKnowledgeMapPoint,
-    sanitizePublicStructuredData,
-  } =
+  const { readPublicKnowledgeMapPoint, sanitizePublicStructuredData } =
     await import("../lib/knowledge-client.ts");
   const sanitized = sanitizePublicStructuredData({
     name: "Public service",
