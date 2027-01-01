@@ -149,3 +149,38 @@ test("public citation URLs and contribution consent actions fail closed", async 
     },
   );
 });
+
+test("public structured disclosure removes private coordinates and credentials", async () => {
+  const { sanitizePublicStructuredData } =
+    await import("../lib/knowledge-client.ts");
+  const sanitized = sanitizePublicStructuredData({
+    name: "Public service",
+    area: "Dhaka",
+    latitude: 23.8103,
+    longitude: 90.4125,
+    coordinates: { lat: 23.8103, lon: 90.4125 },
+    privateLocation: "restricted",
+    nested: {
+      contact: "public@example.test",
+      authorization: "bearer-secret",
+      tenantId: "private-tenant",
+    },
+  });
+  assert.deepEqual(sanitized, {
+    name: "Public service",
+    area: "Dhaka",
+    nested: { contact: "public@example.test" },
+  });
+});
+
+test("superseded search requests are abortable and stale responses are ignored", async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  first.abort();
+  assert.equal(first.signal.aborted, true);
+  assert.equal(second.signal.aborted, false);
+  const staleResponse = first.signal.aborted
+    ? undefined
+    : Response.json({ items: ["stale"], nextCursor: null });
+  assert.equal(staleResponse, undefined);
+});

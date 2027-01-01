@@ -39,6 +39,7 @@ import {
   readPublicKnowledgeSearch,
   requestPublicKnowledgeAnswer,
   requestPublicKnowledgeComparison,
+  sanitizePublicStructuredData,
   type ContributorItem,
   type PreparedKnowledgeContribution,
   type PublicKnowledgeAnswer,
@@ -53,6 +54,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  useRef,
   type FC,
 } from "react";
 import {
@@ -709,6 +711,50 @@ const verificationLabel = (value: unknown) => {
       : undefined;
 };
 
+const publicText = (value: unknown, maxLength = 128) =>
+  typeof value === "string" && value.trim()
+    ? value.trim().slice(0, maxLength)
+    : undefined;
+
+const publicRecordText = (
+  record: Record<string, unknown>,
+  keys: readonly string[],
+) => {
+  for (const key of keys) {
+    const value = publicText(record[key]);
+    if (value) return value;
+  }
+};
+
+const knowledgeStatusCopy = (language: string) => {
+  const normalized = language.toLowerCase();
+  if (normalized.startsWith("bn")) {
+    return {
+      reviewed: "পর্যালোচিত",
+      unverified: "অযাচাইকৃত",
+      missing: "তথ্য অনুপস্থিত",
+      conflict: "পরস্পরবিরোধী",
+      stale: "পুরোনো",
+    };
+  }
+  if (normalized.startsWith("ur")) {
+    return {
+      reviewed: "جائزہ لیا گیا",
+      unverified: "غیر تصدیق شدہ",
+      missing: "معلومات موجود نہیں",
+      conflict: "تعارض",
+      stale: "پرانی",
+    };
+  }
+  return {
+    reviewed: "Reviewed",
+    unverified: "Unverified",
+    missing: "Missing",
+    conflict: "Conflict",
+    stale: "Stale",
+  };
+};
+
 const KnowledgeResultCard: FC<{
   item: PublicKnowledgeResult;
   compareSelected: boolean;
@@ -725,6 +771,35 @@ const KnowledgeResultCard: FC<{
   const verification = item.verification;
   const business = verificationLabel(verification.business);
   const geographic = verificationLabel(verification.geographic);
+  const statusCopy = knowledgeStatusCopy(
+    typeof navigator === "undefined" ? "en" : navigator.language || "en",
+  );
+  const freshness = publicText(verification.freshnessAt, 64);
+  const capability = publicRecordText(item.entity, [
+    "service",
+    "capability",
+    "category",
+  ]);
+  const authorizedArea = publicRecordText(item.entity, [
+    "authorizedArea",
+    "authorized_area",
+    "area",
+  ]);
+  const disclosureStatus =
+    verification.status === "conflict"
+      ? statusCopy.conflict
+      : verification.status === "missing"
+        ? statusCopy.missing
+        : verification.status === "stale"
+          ? statusCopy.stale
+          : business === "Reviewed"
+            ? statusCopy.reviewed
+            : business === "Unverified"
+              ? statusCopy.unverified
+              : undefined;
+  const sanitizedStructuredData = sanitizePublicStructuredData(
+    item.structuredData,
+  );
   return (
     <article className="rounded-xl border border-[#ead8dd] bg-[#fffafb] p-3">
       <div className="flex items-start justify-between gap-3">
@@ -749,6 +824,36 @@ const KnowledgeResultCard: FC<{
             : ""}
         </p>
       )}
+      {(capability || authorizedArea || disclosureStatus || freshness) && (
+        <dl className="mt-2 grid gap-1 text-xs text-[#71545e] sm:grid-cols-2">
+          {capability && (
+            <>
+              <dt className="font-medium">Service/capability</dt>
+              <dd>{capability}</dd>
+            </>
+          )}
+          {authorizedArea && (
+            <>
+              <dt className="font-medium">Authorized area</dt>
+              <dd>{authorizedArea}</dd>
+            </>
+          )}
+          {disclosureStatus && (
+            <>
+              <dt className="font-medium">Status</dt>
+              <dd>{disclosureStatus}</dd>
+            </>
+          )}
+          {freshness && (
+            <>
+              <dt className="font-medium">Freshness</dt>
+              <dd>
+                <time dateTime={freshness}>{freshness}</time>
+              </dd>
+            </>
+          )}
+        </dl>
+      )}
       <label className="mt-2 flex items-center gap-2 text-xs text-[#71545e]">
         <input
           type="radio"
@@ -763,7 +868,7 @@ const KnowledgeResultCard: FC<{
       <details className="mt-2 text-xs text-[#71545e]">
         <summary className="cursor-pointer">Structured data</summary>
         <pre className="mt-2 overflow-x-auto rounded-lg bg-white p-2 whitespace-pre-wrap">
-          {JSON.stringify(item.structuredData, null, 2)}
+          {JSON.stringify(sanitizedStructuredData, null, 2)}
         </pre>
       </details>
     </article>
@@ -850,6 +955,7 @@ const LivingServicesPanel: FC<{
   >();
   const [contributionConsented, setContributionConsented] = useState(false);
   const [contributors, setContributors] = useState<ContributorItem[]>();
+  const searchAbortRef = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     if (!open) return;
@@ -896,6 +1002,9 @@ const LivingServicesPanel: FC<{
 
   const runSearch = async () => {
     if (!search.trim()) return;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setLoading(true);
     setError("");
     setSearchResults(undefined);
@@ -910,7 +1019,9 @@ const LivingServicesPanel: FC<{
             navigator.language?.slice(0, 35) || "en",
           ),
         ),
+        { signal: controller.signal },
       );
+      if (controller.signal.aborted) return;
       const body = await response.json();
       if (!response.ok) {
         setError(
@@ -927,9 +1038,11 @@ const LivingServicesPanel: FC<{
         }
       }
     } catch {
-      setError("Knowledge search is unavailable.");
+      if (!controller.signal.aborted) {
+        setError("Knowledge search is unavailable.");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -2191,7 +2304,7 @@ export const Assistant = () => {
         className="size-7 shrink-0 object-contain sm:size-8"
         aria-hidden="true"
       />
-      <p className="text-xs font-semibold sm:text-sm tracking-[0.12em] text-[#5c1a2d]">
+      <p className="text-xs font-semibold tracking-[0.12em] text-[#5c1a2d] sm:text-sm">
         OBARITO
       </p>
     </div>

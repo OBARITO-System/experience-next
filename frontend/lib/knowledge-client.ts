@@ -106,6 +106,43 @@ const safeUrl = (value: unknown) => {
   }
 };
 
+const PRIVATE_DISCLOSURE_KEYS =
+  /(?:^|[_-])(coordinate|coordinates|latitude|longitude|lat|lon|precise[_-]?location|private[_-]?location)(?:$|[_-])/i;
+
+const isPrivateDisclosureKey = (key: string) =>
+  /(?:private|internal|tenant|actor|authorization|credential|cookie|token)/i.test(
+    key,
+  ) || PRIVATE_DISCLOSURE_KEYS.test(key);
+
+export const sanitizePublicStructuredData = (
+  value: unknown,
+  depth = 0,
+): unknown => {
+  if (depth > 8) return undefined;
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 100)
+      .map((item) => sanitizePublicStructuredData(item, depth + 1))
+      .filter((item) => item !== undefined);
+  }
+  if (!isRecord(value)) {
+    return typeof value === "string" && value.length <= 4096
+      ? value
+      : typeof value === "number" && Number.isFinite(value)
+        ? value
+        : typeof value === "boolean"
+          ? value
+          : undefined;
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value).slice(0, 100)) {
+    if (isPrivateDisclosureKey(key)) continue;
+    const safe = sanitizePublicStructuredData(nested, depth + 1);
+    if (safe !== undefined) sanitized[key] = safe;
+  }
+  return sanitized;
+};
+
 const readCitation = (value: unknown): KnowledgeCitation | undefined => {
   if (!isRecord(value) || !isRecord(value.provenance)) return;
   const id = text(value.id);
